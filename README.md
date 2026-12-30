@@ -6,33 +6,12 @@ Lets Claude find new diffraction datasets, run CrystalX on them, and list what a
 
 ## How it works
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 600, "rankSpacing": 28, "nodeSpacing": 30}}}%%
-flowchart TD
-    ask["<b>You</b> put .hkl (measured data) and .ins (cell and formula) in the inbox<br/><b>Claude</b> asks for a run"]
-    subgraph lab["Lab computer: the measured data stays here"]
-        job["<b>Connector</b> copies the files to a new job folder"]
-        s1["<b>1. SHELXT</b> finds the space group and atom positions"]
-        s2["<b>2. CrystalX, network 1</b> picks an element for each atom"]
-        s3["<b>3. SHELXL</b> fits the model to the data"]
-        s4["<b>4. CrystalX, network 2</b> counts the hydrogens on each atom"]
-        s5["<b>5. SHELXL</b> fits again with hydrogens"]
-        s6["<b>6. PLATON</b> runs the CheckCIF tests"]
-        rev["<b>Connector</b> lists what a person should check"]
-    end
-    tell["<b>Claude</b> explains the review<br/><b>You</b> decide whether the structure is right"]
-    ask -->|start_analysis| job
-    job --> s1
-    s1 -->|positions| s2
-    s2 -->|elements| s3
-    s3 -->|refined atoms and bonds| s4
-    s4 -->|hydrogen instructions| s5
-    s5 -->|final structure, CIF| s6
-    s6 -->|alerts| rev
-    rev -->|get_review| tell
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pipeline-dark.svg">
+  <img src="docs/pipeline-light.svg" width="800" alt="The pipeline. You put .hkl and .ins files in the inbox folder and Claude asks for a run. On the lab computer the connector copies the files, then six steps run: 1 SHELXT finds the atoms, 2 CrystalX network 1 names each atom, 3 SHELXL fits the model to the data, 4 CrystalX network 2 counts the hydrogens, 5 SHELXL fits again with hydrogens, 6 PLATON checks the result. The connector lists what to check, Claude explains it, and you decide.">
+</picture>
 
-If the formula turns out to be wrong, correct the `.ins` file and run it again.
+The pictures show the actual output of each step for thpp (C10H10F2N4), an example from the cctbx project. R1 measures how far the model is from the data, so lower is better.
 
 CrystalX's known problems enter at steps 2 and 4:
 
