@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crystalx-connector"
+version = "0.1.0"
+description = "Prototype MCP connector that lets Claude run and review CrystalX jobs."
+requires-python = ">=3.10"
+dependencies = ["mcp>=2.4,<3", "uvicorn"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+crystalx-connector = "crystalx_connector.server:main"
+
+[tool.setuptools.packages.find]
+include = ["crystalx_connector*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

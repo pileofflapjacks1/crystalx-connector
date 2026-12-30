@@ -1,0 +1,134 @@
+"""Turn CrystalX output files into a short list of things a person should check.
+
+The limits below are starting points chosen for this prototype. They have not been
+calibrated against solved structures.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+from .datasets import CASE
+
+MIN_PROBABILITY = 0.90
+MAX_R1 = 0.10
+MAX_WR2 = 0.25
+MAX_Q1 = 1.0  # e/A^3
+MAX_ATOMS_LISTED = 40
+ALERT = re.compile(r"(\S*_ALERT_(\d)_([ABCG]))\s+(.*)")
+
+# In trials with the published weights, most wrong elements scored close to 1.0.
+SCORE_WARNING = ("Atoms not listed as uncertain can still be wrong, often with a score near 100%. "
+                 "Check every C/N/O/F assignment against geometry and the expected formula.")
+
+FINAL = f"{CASE}_AIhydroWeight"
+
+
+def _json(path: Path):
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def uncertain_elements(payload: dict) -> list[dict]:
+    seen, rows = Counter(), []
+    for atom in payload["atoms"]:
+        symbol = atom["predicted_symbol"]
+        seen[symbol] += 1  # same numbering as update_shelxt, so labels match the .res
+        chosen = next((c["probability"] for c in atom["topk"] if c["symbol"] == symbol), None)
+        if atom["coverage_adjusted"] or chosen is None or chosen < MIN_PROBABILITY:
+            rows.append({
+                "atom": f"{symbol}{seen[symbol]}",
+                "assigned": symbol,
+                "probability": None if chosen is None else round(chosen, 3),
+                "candidates": {c["symbol"]: round(c["probability"], 3) for c in atom["topk"][:3]},
+                "forced_to_match_formula": atom["coverage_adjusted"],
+            })
+    return sorted(rows, key=lambda row: row["probability"] or 0)
+
+
+def uncertain_hydrogens(payload: dict) -> list[dict]:
+    rows = []
+    for atom in payload["atoms"]:
+        count = atom["predicted_hydrogen_count"]
+        chosen = next((c["probability"] for c in atom["topk"] if c["hydrogen_count"] == count), 0.0)
+        if chosen < MIN_PROBABILITY:
+            rows.append({
+                "atom": atom["atom_name"], "assigned_h": count, "probability": round(chosen, 3),
+                "candidates": {str(c["hydrogen_count"]): round(c["probability"], 3) for c in atom["topk"][:3]},
+            })
+    return sorted(rows, key=lambda row: row["probability"])
+
+
+def checkcif_alerts(path: Path) -> dict | None:
+    """Alerts by level, or None when PLATON left no report."""
+    if not path.exists():
+        return None
+    alerts = {"A": [], "B": [], "C": [], "G": []}
+    for line in path.read_text(errors="replace").splitlines():
+        match = ALERT.search(line)
+        if match:
+            alerts[match[3]].append(f"{match[1]} {match[4].strip()}")
+    return alerts
+
+
+def build_review(work: Path, kind: str) -> dict:
+    checks: list[str] = [SCORE_WARNING]
+    heavy = _json(work / f"{CASE}_AI_topk.json")
+    elements = uncertain_elements(heavy)
+    review = {
+        "atoms_predicted": len(heavy["atoms"]),
+        "elements_predicted": dict(Counter(a["predicted_symbol"] for a in heavy["atoms"])),
+        "uncertain_elements": elements[:MAX_ATOMS_LISTED],
+        "uncertain_elements_total": len(elements),
+    }
+    if elements:
+        checks.append(f"{len(elements)} element assignment(s) are below {MIN_PROBABILITY:.0%} or were forced to match the formula.")
+
+    if kind == "heavy_only":
+        checks.append("Elements only: no refinement, hydrogens or CheckCIF were run.")
+        return {"needs_checking": checks, **review}
+
+    hydro = _json(work / f"{CASE}_AIhydro_topk.json")
+    if hydro is None:
+        checks.append("No hydrogen confidence scores were written.")
+    else:
+        hydrogens = uncertain_hydrogens(hydro)
+        review["uncertain_hydrogens"] = hydrogens[:MAX_ATOMS_LISTED]
+        review["uncertain_hydrogens_total"] = len(hydrogens)
+        if hydrogens:
+            checks.append(f"{len(hydrogens)} hydrogen count(s) are below {MIN_PROBABILITY:.0%}.")
+    summary = _json(work / f"{CASE}_AI_hydro_pred.json")
+    if summary and not summary["pred_vs_hfix_match"]:
+        checks.append(f"CrystalX predicted {summary['pred_h_total']} H but only {summary['hfix_total_h']} could be placed.")
+
+    metrics = _json(work / f"{FINAL}FinalMetrics.json")
+    review["formula"] = metrics["formula"]
+    review["refinement"] = {key: metrics[key] for key in ("r1", "wr2", "goof", "q1")}
+    for key, limit, name in (("r1", MAX_R1, "R1"), ("wr2", MAX_WR2, "wR2"), ("q1", MAX_Q1, "Largest residual peak")):
+        if metrics[key] > limit:
+            checks.append(f"{name} is {metrics[key]}, above {limit}.")
+
+    # write_final_outputs silently falls back to the earlier refinement.
+    final_res = work / f"{FINAL}.res"
+    if not final_res.exists() or final_res.stat().st_size == 0:
+        checks.append("The last refinement failed: these results come from the refinement before it.")
+
+    # prepare_weight_refine does the same when the refinement with hydrogens failed.
+    hydro_res = work / f"{CASE}_AIhydro.res"
+    if not hydro_res.exists() or hydro_res.stat().st_size == 0:
+        checks.append("Refinement with hydrogens failed: hydrogens are missing from this structure.")
+
+    alerts = checkcif_alerts(work / f"{FINAL}Final_checkcif.chk")
+    review["checkcif"] = alerts
+    if alerts is None:
+        checks.append("PLATON wrote no CheckCIF report, so the structure has not been validated.")
+    elif alerts["A"] or alerts["B"]:
+        checks.append(f"CheckCIF: {len(alerts['A'])} level A and {len(alerts['B'])} level B alert(s).")
+
+    others = sorted(p.name for p in work.glob(f"{CASE}_[b-z].res"))
+    if others:
+        checks.append(f"SHELXT found {len(others)} other solution(s); CrystalX used only the first. Check the space group.")
+    checks.append("CrystalX does not model disorder.")
+    return {"needs_checking": checks, **review}

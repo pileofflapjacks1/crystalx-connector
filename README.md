@@ -1,1 +1,126 @@
-# crystalx-connector
+# CrystalX connector for Claude (prototype)
+
+Lets Claude find new diffraction datasets, run CrystalX on them, and list what a crystallographer should check. It wraps [CrystalX](https://github.com/InternScience/CrystalX) without changing it. This is an independent project, not affiliated with the CrystalX authors, and it contains none of their code or model weights.
+
+**Status:** prototype, not validated for scientific use. Automated tests use stand-ins for SHELXT, SHELXL and PLATON, because those programs are licensed separately. Run it on structures you have already solved before relying on it.
+
+## How it works
+
+```
+diffractometer -> inbox folder -> connector (lab machine) -> Claude
+                                  runs SHELXT, CrystalX, SHELXL, PLATON
+```
+
+Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job status, log extracts from failed runs, review results, and any output file it asks for. A `.cif` can contain embedded reflection data.
+
+| Tool | Purpose |
+| --- | --- |
+| `check_setup` | Is anything missing on the server? |
+| `list_datasets` | `.ins`/`.hkl` pairs in the inbox and their latest job |
+| `start_analysis` | Run the full pipeline in the background |
+| `predict_elements` | Elements only, from pasted `.res` text (no SHELX needed) |
+| `list_jobs`, `get_job` | Progress and errors |
+| `get_review` | Formula, R factors, uncertain atoms, CheckCIF alerts |
+| `get_result_file` | Final `.ins`, `.cif`, `.xyz` or CheckCIF text |
+
+No tool can delete or overwrite data. Rerunning makes a new job.
+
+## Install
+
+Get CrystalX and create its conda environment:
+
+```bash
+git clone https://github.com/InternScience/CrystalX ~/crystalx/CrystalX
+```
+
+```bash
+conda env create -f ~/crystalx/CrystalX/environment.yml
+```
+
+```bash
+conda activate crystalx
+```
+
+Install the connector in that environment:
+
+```bash
+pip install git+https://github.com/pileofflapjacks1/crystalx-connector
+```
+
+Download the model weights:
+
+```bash
+cd ~/crystalx/CrystalX/inference_repo && python -m crystalx_infer.tools.download_weights --repo-id Kaipengm2/CrystalX
+```
+
+Put `shelxt`, `shelxl` and `platon` on your `PATH`, or in CrystalX's `inference_repo/scripts/`. Linux and macOS only.
+
+| Variable | Default |
+| --- | --- |
+| `CRYSTALX_INBOX` | `~/crystalx/inbox` |
+| `CRYSTALX_JOBS` | `~/crystalx/jobs` |
+| `CRYSTALX_INFERENCE_REPO` | `~/crystalx/CrystalX/inference_repo` |
+| `CRYSTALX_TIMEOUT_S` | `3600` |
+| `CRYSTALX_SETTLE_S` | `60` (how long files must be unchanged before a run) |
+
+Each dataset is a pair such as `inbox/sample12/s12.ins` and `inbox/sample12/s12.hkl`.
+
+## Use it from Claude Code
+
+This runs locally, so nothing is exposed to the internet:
+
+```bash
+claude mcp add crystalx -- "$(which crystalx-connector)"
+```
+
+## Use it from the Claude app
+
+Claude has to reach the server from the internet, so put an HTTPS proxy or tunnel in front of it. The server itself listens only on this machine.
+
+```bash
+export CRYSTALX_CONNECTOR_TOKEN="$(openssl rand -hex 32)"
+```
+
+```bash
+crystalx-connector --http --public-host crystalx.example.org
+```
+
+Then add a custom connector in Claude:
+
+- URL: `https://crystalx.example.org/mcp`
+- Sign-in: API key, in the `Authorization` header, with the value `Bearer <your token>`
+
+Everyone who uses that connector shares the token, and can see every dataset and job. Check your lab's data policy first.
+
+Add `skills/crystalx-review` to Claude as a skill as well.
+
+## Claude Duet
+
+Duet uses the connectors and skills on your Claude account, but its public pages do not say whether that includes custom connectors. Test it by asking Duet to run "Check CrystalX setup". Then try a standing request, such as "each morning, list new CrystalX datasets, run them and tell me what needs checking".
+
+## Trial with the published weights
+
+Elements-only predictions were run on three solved structures from cctbx's test data (thpp, sucrose, cu3182). Element labels were removed, positions were jittered by about 0.04 Å, and the correct composition was supplied. These are idealised inputs made from finished structures, not real SHELXT output.
+
+| Peak order given to the model | Wrong elements | Wrong elements that were flagged |
+| --- | --- | --- |
+| Heaviest first, as in good data | 6 of 345 (1.7%) | 2 of 6 |
+| C, N, O and F in random order (harsh) | 54 of 690 (7.8%) | 4 of 54 |
+
+**Low scores do not catch most errors.** Every review therefore says that unflagged atoms still need checking.
+
+## Limits
+
+- The review limits (90% probability, R1 0.10, wR2 0.25, 1 e/Å³) are uncalibrated starting points. Change them in `review.py`.
+- One job runs at a time. Jobs interrupted by a restart are marked failed.
+- Only the first SHELXT solution is used. Others are flagged.
+- Old jobs are never cleaned up.
+- Check the licence terms for SHELX, PLATON and CrystalX before offering this as a shared service. The CrystalX repository has no licence file.
+
+## Tests
+
+From a clone of this repository, with CrystalX installed as above:
+
+```bash
+pip install -e ".[test]" && pytest
+```

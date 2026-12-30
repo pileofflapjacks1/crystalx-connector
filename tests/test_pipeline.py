@@ -1,0 +1,64 @@
+"""Runs the real run_demo.sh and CrystalX code; only SHELX/PLATON are fakes."""
+
+import dataclasses
+import json
+import subprocess
+import time
+
+import pytest
+
+from crystalx_connector.jobs import JobStore
+from crystalx_connector.review import SCORE_WARNING, build_review
+
+
+def run(store, wait, dataset):
+    job = wait(store, store.submit_dataset(dataset)[0]["job_id"])
+    return job, store.work_dir(job["job_id"])
+
+
+def test_full_run(store, add_dataset, wait):
+    job, work = run(store, wait, add_dataset())
+    assert job["state"] == "done", store.log_tail(job["job_id"])
+    review = build_review(work, "full")
+    assert review["atoms_predicted"] == 6
+    assert SCORE_WARNING in review["needs_checking"]
+    assert review["refinement"]["r1"] == 0.0412
+    assert len(review["checkcif"]["B"]) == 1 and len(review["checkcif"]["C"]) == 1
+    # Labels in the review must exist in the structure that was refined.
+    names = {line.split()[0] for line in (work / "case_AI.ins").read_text().splitlines() if line.split()}
+    assert review["uncertain_elements"]  # weights are untrained
+    assert {row["atom"] for row in review["uncertain_elements"]} <= names
+
+
+@pytest.mark.parametrize("mode, message", [
+    ("two_solutions", "other solution"),
+    ("final_refine_fails", "last refinement failed"),
+    ("hydro_refine_fails", "hydrogens are missing"),
+    ("no_checkcif", "not been validated"),
+    ("bad_fit", "R1 is 0.1534"),
+])
+def test_review_flags_problems(store, add_dataset, wait, monkeypatch, mode, message):
+    monkeypatch.setenv("FAKE_MODE", mode)
+    job, work = run(store, wait, add_dataset())
+    assert job["state"] == "done", store.log_tail(job["job_id"])
+    assert any(message in check for check in build_review(work, "full")["needs_checking"])
+
+
+def test_timeout_kills_the_whole_run(settings, add_dataset, wait, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "hang")
+    store = JobStore(dataclasses.replace(settings, timeout_s=2))
+    job, _ = run(store, wait, add_dataset())
+    assert job["state"] == "failed" and "time limit" in job["error"]
+    time.sleep(0.3)
+    pid = (store.folder(job["job_id"]) / "hang.pid").read_text()
+    state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
+    assert state == "" or state.startswith("Z")  # gone, or dead and waiting to be reaped
+
+
+def test_elements_only(store, add_dataset, wait):
+    from samples import RES
+    job = wait(store, store.submit_res(RES, "x")["job_id"])
+    assert job["state"] == "done", store.log_tail(job["job_id"])
+    work = store.work_dir(job["job_id"])
+    assert build_review(work, "heavy_only")["atoms_predicted"] == 6
+    assert len(json.loads((work / "case_AI_topk.json").read_text())["atoms"]) == 6
