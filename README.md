@@ -134,6 +134,8 @@ From a clone of this repository, with CrystalX installed as above:
 pip install -e ".[test]" && pytest
 ```
 
+Without CrystalX or PyTorch, the tests that need them are skipped and the rest still run. Use `pytest -rs` to see the skip reasons.
+
 ## License
 
 [MIT](LICENSE), for this connector only. CrystalX, its model weights, SHELX and PLATON have their own terms.

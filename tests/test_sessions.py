@@ -37,6 +37,12 @@ time.sleep(300)
 
 
 @pytest.fixture
+def settings(light_settings):
+    """These sessions replace the pipeline with a stand-in, so CrystalX is not needed."""
+    return light_settings
+
+
+@pytest.fixture
 def connector(settings):
     started = []
 
