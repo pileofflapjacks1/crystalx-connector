@@ -35,6 +35,9 @@ Lead with what needs a decision, then the numbers:
 - **`forced_to_match_formula: true`** means the model preferred another element, but the listed formula required this one. Ask whether the formula in the .ins file is right.
 - **"CrystalX deleted N atom(s)"** means real atoms may be missing, so do not trust the R1, formula or hydrogens until this is checked. Say this first. It happens when atoms sit on symmetry elements or the formula has fractions.
 - **"The composition differs from the formula"** does not say which one is wrong. Give both compositions and ask the user which they expect.
+- **"Hydrogens may be missing"** names atoms where CrystalX predicted H but had no rule to place them, usually water, OH bound to a metal, or other unusual O and N sites. The prediction can be wrong, above all when atoms were deleted. Suggest looking for the H in the difference map, then refining again.
+- **"CrystalX could not choose X, although the input file lists it"** means every X atom, if there is one, has the wrong element. Say this early.
+- **"CrystalX could only choose from these elements"** appears on every run. Read the list to the user and ask whether anything else could be present, such as a counter-ion, solvent or metal. If so, add it to SFAC and UNIT and run again.
 - **Scores are not the chance of being right.** In trials of this connector, most wrong elements scored near 1.0 and were not flagged. Never say the unflagged atoms are fine, and never present an empty uncertain list as good news. Always ask for the expected formula or structure and compare.
 - **Uncertain hydrogens on N or O** affect charge and tautomer. Suggest checking the difference map and the hydrogen bonds.
 - **High R1 or a large residual peak** can mean wrong elements, missing solvent, twinning, disorder or the wrong space group. Offer these as possibilities, not a diagnosis.

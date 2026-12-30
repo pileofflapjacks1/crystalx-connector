@@ -2,7 +2,7 @@
 
 import pytest
 
-from crystalx_connector.review import composition_mismatch, deleted_atoms
+from crystalx_connector.review import composition_mismatch, deleted_atoms, dropped_elements, unplaced_hydrogens
 
 HEAD = "TITL x\nCELL 0.71 10 10 10 90 100 90\nZERR 4 0.001 0.001 0.001 0 0.01 0\nLATT 1\nSYMM -X,0.5+Y,0.5-Z\n"
 SUPPLIED = HEAD + "SFAC C H N O\nUNIT 8 12 4 4\nTREF\nHKLF 4\nEND\n"  # C2 H3 N O, Z = 4
@@ -53,3 +53,20 @@ def test_deleted_atoms_are_read_from_the_log(tmp_path):
     (tmp_path / "run.log").write_text("[WARN] SHELXT pred divisibility adjust: pred_n=22, nonH_unit_total=160, "
                                       "trim_tail=2 -> pred_n=20\n[WARN] update_shelxt: trimmed tail atom rows=2 (pred_n=20)\n")
     assert deleted_atoms(work) == 2
+
+
+def test_atoms_with_unplaced_hydrogens_are_named():
+    hydro = {"atoms": [{"atom_name": name, "predicted_hydrogen_count": n}
+                       for name, n in (("BA1", 0), ("O1", 2), ("O2", 1), ("C1", 3), ("C2", 2), ("N1", 1))]}
+    lines = "HFIX 137 C1\nHFIX 13 C2\nHFIX 43 N1\nHKLF 4\nHFIX 147 O2\n"  # nothing after HKLF counts
+    assert unplaced_hydrogens(hydro, lines) == [
+        {"atom": "O1", "predicted_h": 2, "placed_h": 0},
+        {"atom": "O2", "predicted_h": 1, "placed_h": 0},
+        {"atom": "C2", "predicted_h": 2, "placed_h": 1},
+    ]
+
+
+def test_supplied_elements_that_could_not_be_chosen_are_named():
+    text = SUPPLIED.replace("SFAC C H N O", "SFAC C H Cl I").replace("UNIT 8 12 4 4", "UNIT 18 10 4.22 1.78")
+    assert dropped_elements(text, ["C", "Cl"]) == ["I"]
+    assert dropped_elements(SUPPLIED, ["C", "N", "O"]) == []
