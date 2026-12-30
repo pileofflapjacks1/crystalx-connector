@@ -23,6 +23,7 @@ def test_full_run(store, add_dataset, wait):
     assert review["atoms_predicted"] == 6
     assert SCORE_WARNING in review["needs_checking"]
     assert review["refinement"]["r1"] == 0.0412
+    assert review["large_residual_peaks"] == []
     assert len(review["checkcif"]["B"]) == 1 and len(review["checkcif"]["C"]) == 1
     # Labels in the review must exist in the structure that was refined.
     names = {line.split()[0] for line in (work / "case_AI.ins").read_text().splitlines() if line.split()}
@@ -36,12 +37,21 @@ def test_full_run(store, add_dataset, wait):
     ("hydro_refine_fails", "hydrogens are missing"),
     ("no_checkcif", "not been validated"),
     ("bad_fit", "R1 is 0.1534"),
+    ("large_peak", "Residual peak of 1.31 e/Å³ near C3 (0.82 Å), H1 (1.04 Å), C4 (1.40 Å)."),
+    ("wrong_cif_weight", "does not match its atoms"),
+    ("large_peak", "own structure check failed"),
 ])
 def test_review_flags_problems(store, add_dataset, wait, monkeypatch, mode, message):
     monkeypatch.setenv("FAKE_MODE", mode)
     job, work = run(store, wait, add_dataset())
     assert job["state"] == "done", store.log_tail(job["job_id"])
     assert any(message in check for check in build_review(work, "full")["needs_checking"])
+
+
+def test_no_structure_verdict_without_checkcif(store, add_dataset, wait, monkeypatch):
+    monkeypatch.setenv("FAKE_MODE", "no_checkcif")
+    _, work = run(store, wait, add_dataset())
+    assert not any("own structure check" in check for check in build_review(work, "full")["needs_checking"])
 
 
 def test_timeout_kills_the_whole_run(settings, add_dataset, wait, monkeypatch):

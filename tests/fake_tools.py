@@ -46,14 +46,18 @@ def shelxl(prefix):
     for number, _ in enumerate(hfix, start=1):
         atoms.append(f"H{number} 5 0.{number} 0.5 0.5 11.0 0.05")
     r1 = "0.1534" if MODE == "bad_fit" else "0.0412"
+    q1 = "1.31" if MODE == "large_peak" else "0.31"
     Path(prefix + ".res").write_text("\n".join(
         head + ["WGHT 0.1", "FVAR 1.0"] + atoms + ["HKLF 4", "REM  case in P-1",
         "REM wR2 = 0.1101, GooF = S = 1.050, Restrained GooF = 1.050 for all data",
         f"REM R1 = {r1} for 900 Fo > 4sig(Fo) and 0.06 for all 1000 data", "END", "WGHT 0.05 0.1",
-        "Q1 1 0.1 0.2 0.3 11.0 0.05 0.31", ""]))
+        f"Q1 1 0.1 0.2 0.3 11.0 0.05 {q1}", ""]))
     names = [line.split()[0] for line in atoms]
     Path(prefix + ".lst").write_text("connectivity table\n" + "\n".join(
-        f"{a} - {b}" for a, b in zip(names, names[1:] + names[:1])) + "\nReflections\n")
+        f"{a} - {b}" for a, b in zip(names, names[1:] + names[:1])) + "\nReflections\n"
+        "              x       y       z       sof     U      Peak   Distances to nearest atoms (including eq.)\n\n"
+        f" Q1    1  -0.1000  0.2000  0.3000   1.00000  0.05    {q1}   0.82 C3  1.04 H1  1.40 C4  1.47 N1\n"
+        " Q2    1   0.2519  0.3622  0.8159   1.00000  0.05    0.21   0.78 C4  0.99 H2\n")
     Path(prefix + ".cif").write_text("data_case\n")
 
 
@@ -61,6 +65,10 @@ def platon(_, cif):
     if MODE != "no_checkcif":
         Path(cif).with_suffix(".chk").write_text(
             "#====\nPLAT029_ALERT_3_B _diffrn_measured_fraction_theta_full value Low . 0.95 Why?\n"
+            + ("043_ALERT_1_A Calculated and Reported Mol. Weight Differ by ..     161.36 Check\n"
+               if MODE == "wrong_cif_weight" else "")
+            + ("097_ALERT_2_B Large Reported Max.  (Positive) Residual Density       1.31 eA-3\n"
+               if MODE == "large_peak" else "") +
             "PLAT911_ALERT_3_C Missing FCF Refl Between Thmin & STh/L= 0.600 5 Report\n")
 
 
