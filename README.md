@@ -7,22 +7,20 @@ Lets Claude find new diffraction datasets, run CrystalX on them, and list what a
 ## How it works
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 600, "rankSpacing": 28, "nodeSpacing": 30}}}%%
 flowchart TD
-    you["<b>You</b><br/>put .hkl (measured data) and .ins<br/>(cell and formula) in the inbox folder"]
-    ask["<b>Claude</b><br/>asks for a run"]
+    ask["<b>You</b> put .hkl (measured data) and .ins (cell and formula) in the inbox<br/><b>Claude</b> asks for a run"]
     subgraph lab["Lab computer: the measured data stays here"]
-        job["<b>Connector</b><br/>copies the files to a new job folder,<br/>runs one job at a time"]
-        s1["<b>1. SHELXT</b><br/>finds the space group<br/>and atom positions"]
-        s2["<b>2. CrystalX, network 1</b><br/>picks an element for each atom<br/>from the formula you gave"]
-        s3["<b>3. SHELXL</b><br/>fits the model to the data<br/>and lists the bonds"]
-        s4["<b>4. CrystalX, network 2</b><br/>predicts how many hydrogens<br/>each atom carries"]
-        s5["<b>5. SHELXL</b><br/>fits again with hydrogens,<br/>then with better weights"]
-        s6["<b>6. PLATON</b><br/>runs the CheckCIF tests"]
-        rev["<b>Connector review</b><br/>lists what a person should check"]
+        job["<b>Connector</b> copies the files to a new job folder"]
+        s1["<b>1. SHELXT</b> finds the space group and atom positions"]
+        s2["<b>2. CrystalX, network 1</b> picks an element for each atom"]
+        s3["<b>3. SHELXL</b> fits the model to the data"]
+        s4["<b>4. CrystalX, network 2</b> counts the hydrogens on each atom"]
+        s5["<b>5. SHELXL</b> fits again with hydrogens"]
+        s6["<b>6. PLATON</b> runs the CheckCIF tests"]
+        rev["<b>Connector</b> lists what a person should check"]
     end
-    tell["<b>Claude</b><br/>explains the review"]
-    decide["<b>You</b><br/>decide whether the structure is right"]
-    you --> ask
+    tell["<b>Claude</b> explains the review<br/><b>You</b> decide whether the structure is right"]
     ask -->|start_analysis| job
     job --> s1
     s1 -->|positions| s2
@@ -32,9 +30,9 @@ flowchart TD
     s5 -->|final structure, CIF| s6
     s6 -->|alerts| rev
     rev -->|get_review| tell
-    tell --> decide
-    decide -.->|wrong formula: correct it and run again| you
 ```
+
+If the formula turns out to be wrong, correct the `.ins` file and run it again.
 
 CrystalX's known problems enter at steps 2 and 4:
 
