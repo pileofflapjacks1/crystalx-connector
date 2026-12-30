@@ -33,6 +33,8 @@ Lead with what needs a decision, then the numbers:
 
 - **C/N/O and other neighbours in the periodic table** scatter X-rays almost equally. Suggest checking bond lengths, hydrogen bonding, displacement parameters and the known chemistry.
 - **`forced_to_match_formula: true`** means the model preferred another element, but the listed formula required this one. Ask whether the formula in the .ins file is right.
+- **"CrystalX deleted N atom(s)"** means real atoms may be missing, so do not trust the R1, formula or hydrogens until this is checked. Say this first. It happens when atoms sit on symmetry elements or the formula has fractions.
+- **"The composition differs from the formula"** does not say which one is wrong. Give both compositions and ask the user which they expect.
 - **Scores are not the chance of being right.** In trials of this connector, most wrong elements scored near 1.0 and were not flagged. Never say the unflagged atoms are fine, and never present an empty uncertain list as good news. Always ask for the expected formula or structure and compare.
 - **Uncertain hydrogens on N or O** affect charge and tautomer. Suggest checking the difference map and the hydrogen bonds.
 - **High R1 or a large residual peak** can mean wrong elements, missing solvent, twinning, disorder or the wrong space group. Offer these as possibilities, not a diagnosis.
