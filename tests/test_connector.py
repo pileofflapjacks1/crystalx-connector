@@ -32,17 +32,17 @@ def test_title_is_replaced_and_includes_refused():
         clean_shelx_text("hello")
 
 
-def test_links_out_of_the_inbox_are_ignored(settings, add_dataset, tmp_path):
-    add_dataset("ok")
+def test_links_out_of_the_inbox_are_ignored(light_settings, light_add_dataset, tmp_path):
+    light_add_dataset("ok")
     (tmp_path / "secret.hkl").write_text("secret")
-    (settings.inbox / "bad.ins").write_text(INS)
-    (settings.inbox / "bad.hkl").symlink_to(tmp_path / "secret.hkl")
-    assert list(scan(settings.inbox)) == ["ok"]
+    (light_settings.inbox / "bad.ins").write_text(INS)
+    (light_settings.inbox / "bad.hkl").symlink_to(tmp_path / "secret.hkl")
+    assert list(scan(light_settings.inbox)) == ["ok"]
 
 
-def test_unchanged_data_is_not_run_twice(quiet, settings, add_dataset):
-    store = JobStore(settings)
-    first, created = store.submit_dataset(add_dataset())
+def test_unchanged_data_is_not_run_twice(quiet, light_settings, light_add_dataset):
+    store = JobStore(light_settings)
+    first, created = store.submit_dataset(light_add_dataset())
     assert created
     assert store.submit_dataset("run1/sample") == (first, False)
     store._update(first["job_id"], state="done")
@@ -50,34 +50,34 @@ def test_unchanged_data_is_not_run_twice(quiet, settings, add_dataset):
     assert store.submit_dataset("run1/sample", rerun=True)[1]
 
 
-def test_failed_jobs_can_be_retried(quiet, settings, add_dataset):
-    store = JobStore(settings)
-    job, _ = store.submit_dataset(add_dataset())
+def test_failed_jobs_can_be_retried(quiet, light_settings, light_add_dataset):
+    store = JobStore(light_settings)
+    job, _ = store.submit_dataset(light_add_dataset())
     store._update(job["job_id"], state="failed")
     assert store.submit_dataset("run1/sample")[1]
 
 
-def test_refuses_unknown_and_still_copying(quiet, settings, add_dataset):
-    store = JobStore(settings)
+def test_refuses_unknown_and_still_copying(quiet, light_settings, light_add_dataset):
+    store = JobStore(light_settings)
     with pytest.raises(UserError, match="No dataset"):
         store.submit_dataset("../../etc/passwd")
     with pytest.raises(UserError, match="still be copying"):
-        store.submit_dataset(add_dataset(age=1))
+        store.submit_dataset(light_add_dataset(age=1))
     with pytest.raises(UserError, match="No job"):
         store.get("../inbox")
 
 
-def test_missing_programs_are_named(quiet, settings, add_dataset, repo, monkeypatch):
+def test_missing_programs_are_named(quiet, light_settings, light_add_dataset, light_repo, monkeypatch):
     monkeypatch.setattr("crystalx_connector.config.shutil.which", lambda tool: None)  # ignore a real PLATON
-    tool = repo / "scripts" / "platon"
+    tool = light_repo / "scripts" / "platon"
     mode = tool.stat().st_mode
     tool.chmod(stat.S_IRUSR)
-    tool.rename(repo / "platon.off")
+    tool.rename(light_repo / "platon.off")
     try:
         with pytest.raises(UserError, match="platon"):
-            JobStore(settings).submit_dataset(add_dataset())
+            JobStore(light_settings).submit_dataset(light_add_dataset())
     finally:
-        (repo / "platon.off").rename(tool)
+        (light_repo / "platon.off").rename(tool)
         tool.chmod(mode)
 
 
@@ -131,19 +131,19 @@ def test_http_needs_token_and_serves_a_whole_job(settings, add_dataset):
     server.should_exit = True
 
 
-def test_short_tokens_are_refused(settings):
+def test_short_tokens_are_refused():
     with pytest.raises(SystemExit):
         build_http_app(None, "short")
 
 
-def test_programs_that_cannot_start_are_named(settings, repo):
-    assert settings.cannot_start() == []
-    tool = repo / "scripts" / "shelxt"
+def test_programs_that_cannot_start_are_named(light_settings, light_repo):
+    assert light_settings.cannot_start() == []
+    tool = light_repo / "scripts" / "shelxt"
     original = tool.read_text()
     tool.write_text("#!/bin/sh\nkill -9 $$\n")  # what a macOS security block looks like
     try:
-        assert settings.missing("full") == []
-        assert [p.split(":")[0] for p in settings.cannot_start()] == ["shelxt"]
+        assert light_settings.missing("full") == []
+        assert [p.split(":")[0] for p in light_settings.cannot_start()] == ["shelxt"]
     finally:
         tool.write_text(original)
 
