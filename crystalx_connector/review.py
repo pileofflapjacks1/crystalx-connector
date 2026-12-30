@@ -21,6 +21,8 @@ MAX_ATOMS_LISTED = 40
 PEAK_TABLE = "Distances to nearest atoms"
 # SHELXL .lst: "Q1  1  x y z  sof U  height  0.82 C10  1.04 H10A ..."
 PEAK = re.compile(r"^\s*Q\d+\s+\d+(?:\s+-?\d+\.\d+){5}\s+(\d+\.\d+)((?:\s+\d+\.\d+\s+[A-Z]\S*)+)\s*$", re.MULTILINE)
+TRIMMED = re.compile(r"trim_tail=(\d+)")  # CrystalX's log line when it deletes SHELXT atoms
+CENTRING = {1: 1, 2: 2, 3: 3, 4: 4, 5: 2, 6: 2, 7: 2}  # SHELX LATT number: lattice points per cell
 ALERT = re.compile(r"(\S*_ALERT_(\d)_([ABCG]))\s+(.*)")
 
 # In trials with the published weights, most wrong elements scored close to 1.0.
@@ -80,6 +82,79 @@ def checkcif_alerts(path: Path) -> dict | None:
     return alerts
 
 
+def deleted_atoms(work: Path) -> int:
+    """How many SHELXT atoms CrystalX dropped to make the count divide the cell contents."""
+    for log in (work / "run.log", work.parent / "run.log"):
+        if log.exists():
+            return sum(map(int, TRIMMED.findall(log.read_text(errors="replace"))))
+    return 0
+
+
+def _cards(text: str) -> dict[str, list[list[str]]]:
+    cards: dict[str, list[list[str]]] = {}
+    for line in text.splitlines():
+        words = line.split("!")[0].split()
+        if words:
+            cards.setdefault(words[0].upper(), []).append(words[1:])
+        if words and words[0].upper() == "HKLF":
+            break
+    return cards
+
+
+def _elements(cards: dict) -> list[str]:
+    # "SFAC C H N" lists elements; "SFAC C 2.31 20.8 ..." gives one with its scattering factors.
+    found = []
+    for words in cards.get("SFAC", []):
+        found += [w.capitalize() for w in words if w.isalpha()]
+    return found
+
+
+def supplied_cell(text: str) -> dict[str, float]:
+    """Non-hydrogen atoms per unit cell according to SFAC and UNIT."""
+    cards = _cards(text)
+    counts = [float(w) for words in cards.get("UNIT", []) for w in words]
+    names = _elements(cards)
+    return {e: n for e, n in zip(names, counts) if e not in ("H", "D") and n} if len(names) == len(counts) else {}
+
+
+def refined_cell(text: str) -> tuple[dict[str, float], int]:
+    """Non-hydrogen atoms per unit cell from the atom list, and the number of general positions."""
+    cards = _cards(text)
+    lattice = int(cards["LATT"][0][0]) if "LATT" in cards else 1
+    positions = (1 + len(cards.get("SYMM", []))) * CENTRING[abs(lattice)] * (2 if lattice > 0 else 1)
+    names, cell = _elements(cards), Counter()
+    for card, rows in cards.items():
+        for row in rows:
+            # name sfac x y z sof U: only atoms have a whole number followed by decimal coordinates
+            if (card not in ("ZERR", "PLAN", "SIZE") and len(row) >= 5 and row[0].isdigit()
+                    and 1 <= int(row[0]) <= len(names) and all("." in w for w in row[1:5])):
+                if abs(float(row[4])) >= 15:
+                    return {}, positions  # occupancy tied to a free variable: not worth guessing
+                cell[names[int(row[0]) - 1]] += float(row[4]) % 10 * positions  # 10.5 = half, fixed
+    return {e: n for e, n in cell.items() if e not in ("H", "D")}, positions
+
+
+def composition_mismatch(supplied_text: str, refined_text: str) -> str | None:
+    """Describe a difference in non-hydrogen composition; a different Z alone is not one."""
+    supplied, (refined, positions) = supplied_cell(supplied_text), refined_cell(refined_text)
+    if not supplied or not refined:
+        return None
+    elements = sorted(set(supplied) | set(refined), key=lambda e: (e != "C", e))
+
+    def same(scale: float) -> bool:
+        return all(abs(supplied.get(e, 0) * scale - refined.get(e, 0)) <= positions / 4 for e in elements)
+
+    if same(1) or same(sum(refined.values()) / sum(supplied.values())):
+        return None
+    zerr = _cards(supplied_text).get("ZERR")
+    units = float(zerr[0][0]) if zerr and float(zerr[0][0]) > 0 else 1
+
+    def show(cell: dict[str, float]) -> str:
+        return " ".join(f"{e}{cell[e] / units:.3g}" for e in elements if cell.get(e))
+
+    return f"supplied {show(supplied)}, found {show(refined)} per {'formula unit' if zerr else 'unit cell'}, without H"
+
+
 def large_peaks(path: Path) -> list[dict]:
     """Residual peaks above the limit, with the atoms SHELXL lists as nearest."""
     text = path.read_text(errors="replace") if path.exists() else ""
@@ -104,6 +179,20 @@ def build_review(work: Path, kind: str) -> dict:
     }
     if elements:
         checks.append(f"{len(elements)} element assignment(s) are below {MIN_PROBABILITY:.0%} or were forced to match the formula.")
+
+    review["atoms_deleted"] = deleted_atoms(work)
+    if review["atoms_deleted"]:
+        checks.append(f"CrystalX deleted {review['atoms_deleted']} atom(s) that SHELXT had found, because the atom count did not "
+                      "divide the cell contents. They may be real, so the structure may be incomplete.")
+
+    # The first refinement result that exists, latest first. Elements-only jobs have just the .ins.
+    results = (f"{FINAL}.res", f"{CASE}_AIhydro.res", f"{CASE}_AI.ins")
+    supplied = work / (f"{CASE}.res" if kind == "heavy_only" else f"{CASE}.ins")
+    refined = next(work / name for name in results if _has_text(work / name))
+    mismatch = composition_mismatch(supplied.read_text(errors="replace"), refined.read_text(errors="replace"))
+    if mismatch:
+        checks.append(f"The composition differs from the formula in the input file: {mismatch}. "
+                      "Either the formula or some elements are wrong, or atoms are missing or disordered.")
 
     if kind == "heavy_only":
         checks.append("Elements only: no refinement, hydrogens or CheckCIF were run.")
