@@ -6,10 +6,42 @@ Lets Claude find new diffraction datasets, run CrystalX on them, and list what a
 
 ## How it works
 
+```mermaid
+flowchart TD
+    you["<b>You</b><br/>put .hkl (measured data) and .ins<br/>(cell and formula) in the inbox folder"]
+    ask["<b>Claude</b><br/>asks for a run"]
+    subgraph lab["Lab computer: the measured data stays here"]
+        job["<b>Connector</b><br/>copies the files to a new job folder,<br/>runs one job at a time"]
+        s1["<b>1. SHELXT</b><br/>finds the space group<br/>and atom positions"]
+        s2["<b>2. CrystalX, network 1</b><br/>picks an element for each atom<br/>from the formula you gave"]
+        s3["<b>3. SHELXL</b><br/>fits the model to the data<br/>and lists the bonds"]
+        s4["<b>4. CrystalX, network 2</b><br/>predicts how many hydrogens<br/>each atom carries"]
+        s5["<b>5. SHELXL</b><br/>fits again with hydrogens,<br/>then with better weights"]
+        s6["<b>6. PLATON</b><br/>runs the CheckCIF tests"]
+        rev["<b>Connector review</b><br/>lists what a person should check"]
+    end
+    tell["<b>Claude</b><br/>explains the review"]
+    decide["<b>You</b><br/>decide whether the structure is right"]
+    you --> ask
+    ask -->|start_analysis| job
+    job --> s1
+    s1 -->|positions| s2
+    s2 -->|elements| s3
+    s3 -->|refined atoms and bonds| s4
+    s4 -->|hydrogen instructions| s5
+    s5 -->|final structure, CIF| s6
+    s6 -->|alerts| rev
+    rev -->|get_review| tell
+    tell --> decide
+    decide -.->|wrong formula: correct it and run again| you
 ```
-diffractometer -> inbox folder -> connector (lab machine) -> Claude
-                                  runs SHELXT, CrystalX, SHELXL, PLATON
-```
+
+CrystalX's known problems enter at steps 2 and 4:
+
+- **Step 2** can delete real atoms ([issue 1](https://github.com/InternScience/CrystalX/issues/1)), leave out an element with a small share of the formula ([issue 4](https://github.com/InternScience/CrystalX/issues/4)), and write the wrong cell contents, which gives the CIF a wrong formula and density ([issue 2](https://github.com/InternScience/CrystalX/issues/2)).
+- **Step 4** has no rule for placing hydrogens on water and some OH groups ([issue 3](https://github.com/InternScience/CrystalX/issues/3)).
+
+The review warns about each of these, but cannot fix them.
 
 Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job status, log extracts from failed runs, review results, and any output file it asks for. Reflection data embedded in a `.cif` is left out.
 
