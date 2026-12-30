@@ -1,7 +1,21 @@
-"""A small on-disk job queue. One job runs at a time."""
+"""A small on-disk job queue, shared by every connector that uses the same jobs folder.
+
+Each Claude Code session starts its own connector, so several can run at once. File locks
+keep them apart, and the system releases a lock when its holders are gone:
+
+- <job>/lock is held by the connector that queued the job and by the pipeline it starts.
+  While it is held the job is alive, even if that connector has closed.
+- run.lock is held by the running pipeline, so only one job runs at a time.
+- submit.lock is held briefly while a job is added.
+
+Only the holder of a job's lock may change its job.json. Locks are released by closing the
+file, never with LOCK_UN, which would also release the pipeline's copy.
+"""
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import queue
@@ -18,6 +32,7 @@ from .config import Settings
 from .datasets import CASE, UserError, clean_shelx_text, scan
 
 ACTIVE = ("queued", "running")
+ORPHAN_GRACE_S = 10  # extra time before stopping a pipeline whose connector has closed
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 # Newest file wins: which step of run_demo.sh has been reached.
 STAGES = (
@@ -31,16 +46,24 @@ STAGES = (
 )
 
 
+def _try_lock(path: Path) -> int | None:
+    """Take a lock and return its file descriptor, or None if someone else holds it."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
 class JobStore:
     def __init__(self, settings: Settings):
         self.settings = settings
         self._lock = threading.RLock()
         self._queue: queue.Queue[str] = queue.Queue()
+        self._held: dict[str, int] = {}  # locks of the jobs this connector queued
         settings.jobs.mkdir(parents=True, exist_ok=True)
-        # Jobs cannot survive a restart: say so instead of showing them as running.
-        for job in self.all():
-            if job["state"] in ACTIVE:
-                self._update(job["job_id"], state="failed", error="The connector restarted during this job. Run it again.")
         threading.Thread(target=self._work, daemon=True).start()
 
     # -- records ---------------------------------------------------------
@@ -51,7 +74,9 @@ class JobStore:
 
     def get(self, job_id: str) -> dict:
         with self._lock:
-            job = json.loads((self.folder(job_id) / "job.json").read_text())
+            job = self._read(job_id)
+            if job["state"] in ACTIVE:
+                job = self._settle(job)
         if job["state"] == "running" and job["kind"] == "full":
             job["stage"] = self._stage(job_id)
         return job
@@ -59,6 +84,52 @@ class JobStore:
     def all(self) -> list[dict]:
         ids = sorted((p.parent.name for p in self.settings.jobs.glob("*/job.json")), reverse=True)
         return [self.get(job_id) for job_id in ids if JOB_ID.fullmatch(job_id)]
+
+    def _read(self, job_id: str) -> dict:
+        return json.loads((self.folder(job_id) / "job.json").read_text())
+
+    def _settle(self, job: dict) -> dict:
+        """Finish the record of a job whose connector has closed. Live jobs are left alone."""
+        job_id = job["job_id"]
+        overdue = time.time() - job.get("started", time.time()) > self.settings.timeout_s
+        fd = _try_lock(self.folder(job_id) / "lock")
+        if fd is None:
+            # A live connector enforces the time limit itself. This is for pipelines left behind.
+            if job.get("pid") and time.time() - job["started"] > self.settings.timeout_s + ORPHAN_GRACE_S:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(job["pid"], signal.SIGKILL)
+            return job
+        try:
+            job = self._read(job_id)  # it may have ended just before the lock was taken
+            if job["state"] == "queued":
+                self._update(job_id, state="failed", error="The connector closed before this job started. Run it again.")
+            elif job["state"] == "running":
+                error = self._missing_output(job_id, job["kind"])
+                if error and overdue:
+                    error = f"Stopped after the {self.settings.timeout_s} s time limit."
+                elif error:
+                    error = f"The connector closed during this job and it did not finish. {error} Run it again."
+                self._finish(job_id, job["kind"], error)
+            return self._read(job_id)
+        finally:
+            os.close(fd)
+
+    def _finish(self, job_id: str, kind: str, error: str | None) -> None:
+        self._update(job_id, state="failed" if error else "done", error=error, finished=time.time(),
+                     last_stage=self._stage(job_id) if kind == "full" else None)
+
+    def _release(self, job_id: str) -> None:
+        with self._lock:
+            fd = self._held.pop(job_id, None)
+        if fd is not None:
+            os.close(fd)
+
+    @contextlib.contextmanager
+    def _submitting(self):
+        """Check for duplicates and add a job as one step, across all connectors."""
+        with self._lock, open(self.settings.jobs / "submit.lock", "w") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
 
     def _write(self, job: dict) -> None:
         path = self.settings.jobs / job["job_id"] / "job.json"
@@ -68,7 +139,7 @@ class JobStore:
 
     def _update(self, job_id: str, **changes) -> None:
         with self._lock:
-            job = json.loads((self.folder(job_id) / "job.json").read_text())
+            job = self._read(job_id)
             job.update(changes)
             self._write(job)
 
@@ -92,7 +163,7 @@ class JobStore:
             raise UserError("This dataset changed moments ago and may still be copying. Try again in a minute.")
         self._require("full")
         text = clean_shelx_text(dataset.ins.read_text(encoding="utf-8", errors="replace"))
-        with self._lock:
+        with self._submitting():
             digest = dataset.digest()
             for job in self.all():
                 if job.get("digest") != digest:
@@ -106,7 +177,7 @@ class JobStore:
         if len(res_text) > 1_000_000:
             raise UserError("The .res text is over 1 MB.")
         text = clean_shelx_text(res_text)
-        with self._lock:
+        with self._submitting():
             return self._create("heavy_only", label[:80], None, {f"{CASE}.res": text})
 
     def _require(self, kind: str) -> None:
@@ -120,6 +191,7 @@ class JobStore:
         job_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
         folder = self.settings.jobs / job_id
         folder.mkdir()
+        self._held[job_id] = _try_lock(folder / "lock")
         for name, text in files.items():
             (folder / name).write_text(text)
         if hkl is not None:
@@ -141,6 +213,15 @@ class JobStore:
                     self._update(job_id, state="failed", error=f"Connector error: {exc}")
                 except Exception:
                     pass
+            finally:
+                self._release(job_id)
+
+    def _wait_for_turn(self) -> int:
+        """Wait until no connector is running a job, then return the held lock."""
+        while (fd := _try_lock(self.settings.jobs / "run.lock")) is None:
+            self.all()  # stops a pipeline that was left behind and is over its time limit
+            time.sleep(1)
+        return fd
 
     def _command(self, kind: str) -> list[str]:
         if kind == "full":
@@ -149,6 +230,13 @@ class JobStore:
                 "--res_path", f"{CASE}.res", "--model_path", "crystalx-heavy.pth"]
 
     def _run(self, job_id: str) -> None:
+        turn = self._wait_for_turn()
+        try:
+            self._run_pipeline(job_id, turn)
+        finally:
+            os.close(turn)
+
+    def _run_pipeline(self, job_id: str, turn: int) -> None:
         folder, settings = self.folder(job_id), self.settings
         kind = self.get(job_id)["kind"]
         self._update(job_id, state="running", started=time.time())
@@ -157,7 +245,9 @@ class JobStore:
         error = None
         with open(folder / "run.log", "wb") as log:
             process = subprocess.Popen(self._command(kind), cwd=folder, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                       pass_fds=(turn, self._held[job_id]))
+            self._update(job_id, pid=process.pid)
             try:
                 code = process.wait(timeout=settings.timeout_s)
                 if code:
@@ -167,8 +257,7 @@ class JobStore:
                 process.wait()
                 error = f"Stopped after the {settings.timeout_s} s time limit."
         error = error or self._missing_output(job_id, kind)
-        self._update(job_id, state="failed" if error else "done", error=error, finished=time.time(),
-                     last_stage=self._stage(job_id) if kind == "full" else None)
+        self._finish(job_id, kind, error)
 
     def _missing_output(self, job_id: str, kind: str) -> str | None:
         """run_demo.sh can exit 0 without a structure, so look for the results."""

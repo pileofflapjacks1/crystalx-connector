@@ -67,11 +67,6 @@ def test_refuses_unknown_and_still_copying(quiet, settings, add_dataset):
         store.get("../inbox")
 
 
-def test_restart_marks_unfinished_jobs_failed(quiet, settings, add_dataset):
-    job, _ = JobStore(settings).submit_dataset(add_dataset())
-    assert JobStore(settings).get(job["job_id"])["state"] == "failed"
-
-
 def test_missing_programs_are_named(quiet, settings, add_dataset, repo, monkeypatch):
     monkeypatch.setattr("crystalx_connector.config.shutil.which", lambda tool: None)  # ignore a real PLATON
     tool = repo / "scripts" / "platon"
@@ -117,6 +112,7 @@ def test_http_needs_token_and_serves_a_whole_job(settings, add_dataset):
             assert (await call("check_setup"))["full_analysis_ready"]
             dataset = (await call("list_datasets", only_new=True))["datasets"][0]["dataset"]
             job = await call("start_analysis", dataset=dataset)
+            assert job["started"] is True
             assert "has no results" in await call("get_review", job_id=job["job_id"])
             for _ in range(600):
                 status = await call("get_job", job_id=job["job_id"])
@@ -128,6 +124,7 @@ def test_http_needs_token_and_serves_a_whole_job(settings, add_dataset):
             assert review["needs_checking"] and review["formula"]
             assert "CELL" in (await call("get_result_file", job_id=job["job_id"], file="ins"))["text"]
             assert (await call("list_datasets", only_new=True))["total"] == 0
+            assert (await call("start_analysis", dataset=dataset))["started"] is False
             assert "No dataset" in await call("start_analysis", dataset="nope")
 
     asyncio.run(session())
