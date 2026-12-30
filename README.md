@@ -6,10 +6,19 @@ Lets Claude find new diffraction datasets, run CrystalX on them, and list what a
 
 ## How it works
 
-```
-diffractometer -> inbox folder -> connector (lab machine) -> Claude
-                                  runs SHELXT, CrystalX, SHELXL, PLATON
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/pipeline-dark.svg">
+  <img src="docs/pipeline-light.svg" width="800" alt="The pipeline. You put .hkl and .ins files in the inbox folder and Claude asks for a run. On the lab computer the connector copies the files, then six steps run: 1 SHELXT finds the atoms, 2 CrystalX network 1 names each atom, 3 SHELXL fits the model to the data, 4 CrystalX network 2 counts the hydrogens, 5 SHELXL fits again with hydrogens, 6 PLATON checks the result. The connector lists what to check, Claude explains it, and you decide.">
+</picture>
+
+The pictures show the actual output of each step for thpp (C10H10F2N4), an example from the cctbx project. R1 measures how far the model is from the data, so lower is better.
+
+CrystalX's known problems enter at steps 2 and 4:
+
+- **Step 2** can delete real atoms ([issue 1](https://github.com/InternScience/CrystalX/issues/1)), leave out an element with a small share of the formula ([issue 4](https://github.com/InternScience/CrystalX/issues/4)), and write the wrong cell contents, which gives the CIF a wrong formula and density ([issue 2](https://github.com/InternScience/CrystalX/issues/2)).
+- **Step 4** has no rule for placing hydrogens on water and some OH groups ([issue 3](https://github.com/InternScience/CrystalX/issues/3)).
+
+The review warns about each of these, but cannot fix them.
 
 Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job status, log extracts from failed runs, review results, and any output file it asks for. Reflection data embedded in a `.cif` is left out.
 
