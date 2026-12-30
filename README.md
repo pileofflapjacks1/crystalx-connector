@@ -124,3 +124,7 @@ From a clone of this repository, with CrystalX installed as above:
 ```bash
 pip install -e ".[test]" && pytest
 ```
+
+## License
+
+[MIT](LICENSE), for this connector only. CrystalX, its model weights, SHELX and PLATON have their own terms.
