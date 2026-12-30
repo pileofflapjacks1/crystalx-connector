@@ -8,6 +8,7 @@ import hmac
 import os
 import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -174,21 +175,48 @@ class BearerAuth:
         await self.app(scope, receive, send)
 
 
-def build_http_app(server: MCPServer, token: str, public_host: str = ""):
+DEFAULT_ALLOWED_ORIGINS = "https://claude.ai"
+
+
+def _parse_origins(value: str) -> list[str]:
+    origins = [part.strip() for part in value.split(",")]
+    for origin in origins:
+        try:
+            parsed = urlsplit(origin)
+            valid = (parsed.scheme in ("http", "https") and bool(parsed.hostname) and "*" not in origin
+                     and not parsed.path and not parsed.query and not parsed.fragment
+                     and "?" not in origin and "#" not in origin
+                     and parsed.username is None and parsed.password is None
+                     and not any(c.isspace() for c in origin))
+            parsed.port  # raises ValueError for an invalid port
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SystemExit("Set CRYSTALX_ALLOWED_ORIGINS or --allowed-origins to comma-separated origins "
+                             "such as https://client.example.org, without paths or wildcards.")
+    return origins
+
+
+def build_http_app(server: MCPServer, token: str, public_host: str = "", allowed_origins: str | None = None):
     if len(token) < 32:
         raise SystemExit("Set CRYSTALX_CONNECTOR_TOKEN to a random value of at least 32 characters.")
     hosts = ["127.0.0.1:*", "localhost:*"] + ([public_host] if public_host else [])
+    if allowed_origins is None:
+        allowed_origins = os.environ.get("CRYSTALX_ALLOWED_ORIGINS", DEFAULT_ALLOWED_ORIGINS)
     security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=["https://claude.ai"])
+        enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=_parse_origins(allowed_origins))
     return BearerAuth(server.streamable_http_app(stateless_http=True, transport_security=security), token)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CrystalX connector for Claude")
+    parser = argparse.ArgumentParser(description="CrystalX connector for MCP clients such as Claude and Grok Bot")
     parser.add_argument("--http", action="store_true", help="serve over HTTP instead of stdio")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--public-host", default=os.environ.get("CRYSTALX_PUBLIC_HOST", ""),
                         help="host name your HTTPS proxy or tunnel uses, e.g. crystalx.example.org")
+    parser.add_argument("--allowed-origins", default=None,
+                        help="comma-separated Origin header values allowed over HTTP "
+                             "(default: CRYSTALX_ALLOWED_ORIGINS, or https://claude.ai)")
     args = parser.parse_args()
     server = build_server(Settings.from_env())
     if not args.http:
@@ -197,7 +225,8 @@ def main() -> None:
     import uvicorn
 
     # Loopback only: a proxy or tunnel on this machine adds HTTPS.
-    app = build_http_app(server, os.environ.get("CRYSTALX_CONNECTOR_TOKEN", ""), args.public_host)
+    app = build_http_app(server, os.environ.get("CRYSTALX_CONNECTOR_TOKEN", ""), args.public_host,
+                         args.allowed_origins)
     uvicorn.run(app, host="127.0.0.1", port=args.port)
 
 

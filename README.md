@@ -100,6 +100,41 @@ Everyone who uses that connector shares the token, and can see every dataset and
 
 Add `skills/crystalx-review` to Claude as a skill as well.
 
+## Use it from Grok Bot
+
+Grok Bot supports both [HTTP and stdio MCP connectors](https://docs.grok.com/grok-bot/mcp). After installing the connector, choose one transport.
+
+**HTTP:** Set a bearer token of at least 32 characters in the shell that runs the server:
+
+```bash
+export CRYSTALX_CONNECTOR_TOKEN="$(openssl rand -hex 32)"
+```
+
+Run the HTTP server locally:
+
+```bash
+crystalx-connector --http
+```
+
+The server listens only on `127.0.0.1`, on port 8765 by default. If Grok Bot cannot reach it there, put an HTTPS proxy or tunnel on the same machine in front of it and start the server with `--public-host crystalx.example.org`. Add a custom MCP connector in Grok Bot for Streamable HTTP:
+
+- URL: `http://127.0.0.1:8765/mcp` on the same machine, or `https://crystalx.example.org/mcp` through the proxy
+- Header: `Authorization`, with the value `Bearer <your token>`, using the same token as the server
+
+Keep the token out of the URL and shared files. Everyone who uses that token can see every dataset and job.
+
+By default, HTTP requests with an `Origin` header are accepted only from `https://claude.ai`. If Grok Bot sends a different Origin, set the allowed origins to that client's origin (scheme, host and, if present, port) before starting the server. The Grok Bot Origin has not been verified. Requests without an `Origin` header still need the bearer token.
+
+```bash
+export CRYSTALX_ALLOWED_ORIGINS="https://claude.ai,https://client.example.org"
+```
+
+Replace `https://client.example.org` with the client's actual origin. The comma-separated list replaces the default list, so include `https://claude.ai` if you still use Claude. You can also pass `--allowed-origins`, which takes precedence over the environment variable. Restart the server after changing either setting.
+
+**stdio:** If CrystalX and the connector are installed on the Bot's computer, add a custom MCP connector in Grok Bot with the full path to `crystalx-connector` as the command and no arguments. It uses stdio by default and does not need the HTTP bearer token. Set any `CRYSTALX_*` environment variables for that command. Grok Bot makes stdio connectors available to every Bot on your account.
+
+Ask Grok Bot to run `check_setup` to check the connection. You can also provide `skills/crystalx-review` as a skill.
+
 ## Claude Duet
 
 Duet uses the connectors and skills on your Claude account, but its public pages do not say whether that includes custom connectors. Test it by asking Duet to run "Check CrystalX setup". Then try a standing request, such as "each morning, list new CrystalX datasets, run them and tell me what needs checking".
