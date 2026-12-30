@@ -11,7 +11,7 @@ diffractometer -> inbox folder -> connector (lab machine) -> Claude
                                   runs SHELXT, CrystalX, SHELXL, PLATON
 ```
 
-Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job status, log extracts from failed runs, review results, and any output file it asks for. A `.cif` can contain embedded reflection data.
+Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job status, log extracts from failed runs, review results, and any output file it asks for. Reflection data embedded in a `.cif` is left out.
 
 | Tool | Purpose |
 | --- | --- |
@@ -39,6 +39,12 @@ conda env create -f ~/crystalx/CrystalX/environment.yml
 
 ```bash
 conda activate crystalx
+```
+
+On a Mac, `environment.yml` does not work because it needs CUDA. Create the environment from conda-forge instead. `cryptography` is listed because PyPI no longer has builds of it for Intel Macs:
+
+```bash
+conda create -n crystalx --override-channels -c conda-forge python=3.12 pytorch pytorch_geometric pytorch_scatter pytorch_cluster pytorch_sparse numpy scipy tqdm ase rdkit cctbx-base scikit-learn pip huggingface_hub cryptography
 ```
 
 Install the connector in that environment:
