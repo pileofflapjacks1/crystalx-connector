@@ -22,6 +22,7 @@ PEAK_TABLE = "Distances to nearest atoms"
 # SHELXL .lst: "Q1  1  x y z  sof U  height  0.82 C10  1.04 H10A ..."
 PEAK = re.compile(r"^\s*Q\d+\s+\d+(?:\s+-?\d+\.\d+){5}\s+(\d+\.\d+)((?:\s+\d+\.\d+\s+[A-Z]\S*)+)\s*$", re.MULTILINE)
 TRIMMED = re.compile(r"trim_tail=(\d+)")  # CrystalX's log line when it deletes SHELXT atoms
+HFIX_H = {"13": 1, "23": 2, "43": 1, "93": 2, "137": 3, "147": 1, "153": 1, "163": 1}  # H per atom for CrystalX's HFIX codes
 CENTRING = {1: 1, 2: 2, 3: 3, 4: 4, 5: 2, 6: 2, 7: 2}  # SHELX LATT number: lattice points per cell
 ALERT = re.compile(r"(\S*_ALERT_(\d)_([ABCG]))\s+(.*)")
 
@@ -155,6 +156,21 @@ def composition_mismatch(supplied_text: str, refined_text: str) -> str | None:
     return f"supplied {show(supplied)}, found {show(refined)} per {'formula unit' if zerr else 'unit cell'}, without H"
 
 
+def dropped_elements(supplied_text: str, choices: list[str]) -> list[str]:
+    """Elements in the input that CrystalX left out when it shared the atoms out by formula."""
+    return [e for e in _elements(_cards(supplied_text)) if e not in ("H", "D") and e not in choices]
+
+
+def unplaced_hydrogens(hydro: dict, instructions: str) -> list[dict]:
+    """Atoms where the HFIX lines sent to SHELXL give fewer H than CrystalX predicted."""
+    placed: Counter = Counter()
+    for code, *atoms in _cards(instructions).get("HFIX", []):
+        for atom in atoms:
+            placed[atom.upper()] += HFIX_H.get(code, 0)
+    return [{"atom": a["atom_name"], "predicted_h": a["predicted_hydrogen_count"], "placed_h": placed[a["atom_name"].upper()]}
+            for a in hydro["atoms"] if a["predicted_hydrogen_count"] > placed[a["atom_name"].upper()]]
+
+
 def large_peaks(path: Path) -> list[dict]:
     """Residual peaks above the limit, with the atoms SHELXL lists as nearest."""
     text = path.read_text(errors="replace") if path.exists() else ""
@@ -188,6 +204,14 @@ def build_review(work: Path, kind: str) -> dict:
     # The first refinement result that exists, latest first. Elements-only jobs have just the .ins.
     results = (f"{FINAL}.res", f"{CASE}_AIhydro.res", f"{CASE}_AI.ins")
     supplied = work / (f"{CASE}.res" if kind == "heavy_only" else f"{CASE}.ins")
+    choices = [e["symbol"] for e in heavy["candidate_elements"]]
+    dropped = dropped_elements(supplied.read_text(errors="replace"), choices)
+    review["elements_dropped"] = dropped
+    if dropped:
+        checks.append(f"CrystalX could not choose {', '.join(dropped)}, although the input file lists it: the share in the formula "
+                      "was too small for the number of atoms. Any such atom has been given as another element.")
+    checks.append(f"CrystalX could only choose from these elements: {', '.join(choices)}. "
+                  "If any other element is present, it has been given as one of these.")
     refined = next(work / name for name in results if _has_text(work / name))
     mismatch = composition_mismatch(supplied.read_text(errors="replace"), refined.read_text(errors="replace"))
     if mismatch:
@@ -207,8 +231,16 @@ def build_review(work: Path, kind: str) -> dict:
         review["uncertain_hydrogens_total"] = len(hydrogens)
         if hydrogens:
             checks.append(f"{len(hydrogens)} hydrogen count(s) are below {MIN_PROBABILITY:.0%}.")
+        instructions = work / f"{CASE}_AIhydro.ins"
+        unplaced = unplaced_hydrogens(hydro, instructions.read_text(errors="replace")) if instructions.exists() else []
+        review["unplaced_hydrogens"] = unplaced
+        if unplaced:
+            sites = ", ".join(f"{u['atom']} ({u['placed_h']} of {u['predicted_h']})" for u in unplaced[:MAX_ATOMS_LISTED])
+            more = f" and {len(unplaced) - MAX_ATOMS_LISTED} more" if len(unplaced) > MAX_ATOMS_LISTED else ""
+            checks.append(f"Hydrogens may be missing. CrystalX predicted H it could not place on: {sites}{more}. "
+                          "Look for them in the difference map.")
     summary = _json(work / f"{CASE}_AI_hydro_pred.json")
-    if summary and not summary["pred_vs_hfix_match"]:
+    if summary and not summary["pred_vs_hfix_match"] and not review.get("unplaced_hydrogens"):
         checks.append(f"CrystalX predicted {summary['pred_h_total']} H but only {summary['hfix_total_h']} could be placed.")
 
     metrics = _json(work / f"{FINAL}FinalMetrics.json")
