@@ -13,7 +13,7 @@ from mcp import Client
 from conftest import INS
 from crystalx_connector.datasets import UserError, clean_shelx_text, scan
 from crystalx_connector.jobs import JobStore
-from crystalx_connector.server import build_http_app, build_server
+from crystalx_connector.server import EMBEDDED_HKL, build_http_app, build_server
 
 TOKEN = "t" * 40
 
@@ -136,3 +136,22 @@ def test_http_needs_token_and_serves_a_whole_job(settings, add_dataset):
 def test_short_tokens_are_refused(settings):
     with pytest.raises(SystemExit):
         build_http_app(None, "short")
+
+
+def test_programs_that_cannot_start_are_named(settings, repo):
+    assert settings.cannot_start() == []
+    tool = repo / "scripts" / "shelxt"
+    original = tool.read_text()
+    tool.write_text("#!/bin/sh\nkill -9 $$\n")  # what a macOS security block looks like
+    try:
+        assert settings.missing("full") == []
+        assert [p.split(":")[0] for p in settings.cannot_start()] == ["shelxt"]
+    finally:
+        tool.write_text(original)
+
+
+def test_embedded_reflections_are_removed():
+    cif = "data_x\n_shelx_res_file\n;\nTITL x\n;\n_shelx_hkl_file\n;\n  1 0 0 1.0 0.1\n;\n_shelx_hkl_checksum 5\n"
+    text, count = EMBEDDED_HKL.subn(r"\1 ?", cif)
+    assert count == 1 and "1 0 0" not in text
+    assert "TITL x" in text and "_shelx_hkl_checksum 5" in text

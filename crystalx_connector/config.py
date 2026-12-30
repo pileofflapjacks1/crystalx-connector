@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +16,8 @@ CHECKPOINTS = {
     "hydro": ("crystalx-hydro.pth", "final_hydro_model_add_no_noise_fold_3.pth"),
 }
 SHELX_TOOLS = ("shelxt", "shelxl", "platon")
+# Arguments that make each program start and exit without a window or any data.
+PROBE_ARGS = {"shelxt": (), "shelxl": (), "platon": ("-u", "none.cif")}
 
 
 @dataclass(frozen=True)
@@ -58,4 +62,25 @@ class Settings:
                 local = self.script.parent / tool
                 if not (os.access(local, os.X_OK) or shutil.which(tool)):
                     problems.append(tool)
+        return problems
+
+    def cannot_start(self) -> list[str]:
+        """Installed programs that the system will not run, e.g. blocked by macOS."""
+        problems = []
+        for tool in SHELX_TOOLS:
+            local = self.script.parent / tool
+            path = str(local) if os.access(local, os.X_OK) else shutil.which(tool)
+            if path is None:
+                continue  # missing() reports it
+            with tempfile.TemporaryDirectory() as empty:
+                try:
+                    code = subprocess.run([path, *PROBE_ARGS[tool]], cwd=empty, stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode
+                except subprocess.TimeoutExpired:
+                    continue  # it did start
+                except OSError as exc:
+                    problems.append(f"{tool}: {exc.strerror}")
+                    continue
+            if code < 0:
+                problems.append(f"{tool}: killed by signal {-code} at launch (on macOS, often a security block)")
         return problems

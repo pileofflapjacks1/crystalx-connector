@@ -110,6 +110,9 @@ def build_review(work: Path, kind: str) -> dict:
         if metrics[key] > limit:
             checks.append(f"{name} is {metrics[key]}, above {limit}.")
 
+    if metrics.get("is_structure_valid") is False:
+        checks.append(f"CrystalX's own structure check failed: {metrics.get('structure_mes', 'no reason given')}")
+
     # write_final_outputs silently falls back to the earlier refinement.
     final_res = work / f"{FINAL}.res"
     if not final_res.exists() or final_res.stat().st_size == 0:
@@ -126,6 +129,11 @@ def build_review(work: Path, kind: str) -> dict:
         checks.append("PLATON wrote no CheckCIF report, so the structure has not been validated.")
     elif alerts["A"] or alerts["B"]:
         checks.append(f"CheckCIF: {len(alerts['A'])} level A and {len(alerts['B'])} level B alert(s).")
+
+    codes = {alert.split("_ALERT_")[0].removeprefix("PLAT") for level in (alerts or {}).values() for alert in level}
+    if codes & {"041", "043"}:
+        checks.append("The .cif reports a formula or weight that does not match its atoms. "
+                      "Correct UNIT and refine again before using its formula, weight or density.")
 
     others = sorted(p.name for p in work.glob(f"{CASE}_[b-z].res"))
     if others:
