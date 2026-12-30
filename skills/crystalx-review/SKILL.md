@@ -36,6 +36,6 @@ Lead with what needs a decision, then the numbers:
 - **Scores are not the chance of being right.** In trials of this connector, most wrong elements scored near 1.0 and were not flagged. Never say the unflagged atoms are fine, and never present an empty uncertain list as good news. Always ask for the expected formula or structure and compare.
 - **Uncertain hydrogens on N or O** affect charge and tautomer. Suggest checking the difference map and the hydrogen bonds.
 - **High R1 or a large residual peak** can mean wrong elements, missing solvent, twinning, disorder or the wrong space group. Offer these as possibilities, not a diagnosis.
-- **Disorder is not modelled.** Large or stretched displacement parameters and leftover peaks are hints of it.
+- **Disorder is not modelled.** Large or stretched displacement parameters and leftover peaks are hints of it. `large_residual_peaks` names the atoms nearest each large peak: say which atoms to look at, but not that they are disordered.
 - **Other SHELXT solutions** mean the space group needs a look. CrystalX used only the first.
 

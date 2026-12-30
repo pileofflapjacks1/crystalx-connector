@@ -18,6 +18,9 @@ MAX_R1 = 0.10
 MAX_WR2 = 0.25
 MAX_Q1 = 1.0  # e/A^3
 MAX_ATOMS_LISTED = 40
+PEAK_TABLE = "Distances to nearest atoms"
+# SHELXL .lst: "Q1  1  x y z  sof U  height  0.82 C10  1.04 H10A ..."
+PEAK = re.compile(r"^\s*Q\d+\s+\d+(?:\s+-?\d+\.\d+){5}\s+(\d+\.\d+)((?:\s+\d+\.\d+\s+[A-Z]\S*)+)\s*$", re.MULTILINE)
 ALERT = re.compile(r"(\S*_ALERT_(\d)_([ABCG]))\s+(.*)")
 
 # In trials with the published weights, most wrong elements scored close to 1.0.
@@ -29,6 +32,10 @@ FINAL = f"{CASE}_AIhydroWeight"
 
 def _json(path: Path):
     return json.loads(path.read_text()) if path.exists() else None
+
+
+def _has_text(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > 0
 
 
 def uncertain_elements(payload: dict) -> list[dict]:
@@ -73,6 +80,18 @@ def checkcif_alerts(path: Path) -> dict | None:
     return alerts
 
 
+def large_peaks(path: Path) -> list[dict]:
+    """Residual peaks above the limit, with the atoms SHELXL lists as nearest."""
+    text = path.read_text(errors="replace") if path.exists() else ""
+    rows = []
+    for height, near in PEAK.findall(text.rpartition(PEAK_TABLE)[2]):
+        if float(height) > MAX_Q1:
+            words = near.split()
+            rows.append({"height": float(height),
+                         "nearest": [{"atom": a, "distance": float(d)} for d, a in zip(words[::2], words[1::2])][:3]})
+    return rows
+
+
 def build_review(work: Path, kind: str) -> dict:
     checks: list[str] = [SCORE_WARNING]
     heavy = _json(work / f"{CASE}_AI_topk.json")
@@ -110,17 +129,19 @@ def build_review(work: Path, kind: str) -> dict:
         if metrics[key] > limit:
             checks.append(f"{name} is {metrics[key]}, above {limit}.")
 
-    if metrics.get("is_structure_valid") is False:
-        checks.append(f"CrystalX's own structure check failed: {metrics.get('structure_mes', 'no reason given')}")
+    # The .lst must come from the refinement the metrics describe.
+    source = FINAL if _has_text(work / f"{FINAL}.res") else f"{CASE}_AIhydro"
+    review["large_residual_peaks"] = large_peaks(work / f"{source}.lst")
+    for peak in review["large_residual_peaks"]:
+        near = ", ".join(f"{n['atom']} ({n['distance']:.2f} Å)" for n in peak["nearest"])
+        checks.append(f"Residual peak of {peak['height']} e/Å³ near {near}. Check these atoms for disorder or a wrong element.")
 
     # write_final_outputs silently falls back to the earlier refinement.
-    final_res = work / f"{FINAL}.res"
-    if not final_res.exists() or final_res.stat().st_size == 0:
+    if not _has_text(work / f"{FINAL}.res"):
         checks.append("The last refinement failed: these results come from the refinement before it.")
 
     # prepare_weight_refine does the same when the refinement with hydrogens failed.
-    hydro_res = work / f"{CASE}_AIhydro.res"
-    if not hydro_res.exists() or hydro_res.stat().st_size == 0:
+    if not _has_text(work / f"{CASE}_AIhydro.res"):
         checks.append("Refinement with hydrogens failed: hydrogens are missing from this structure.")
 
     alerts = checkcif_alerts(work / f"{FINAL}Final_checkcif.chk")
@@ -129,6 +150,10 @@ def build_review(work: Path, kind: str) -> dict:
         checks.append("PLATON wrote no CheckCIF report, so the structure has not been validated.")
     elif alerts["A"] or alerts["B"]:
         checks.append(f"CheckCIF: {len(alerts['A'])} level A and {len(alerts['B'])} level B alert(s).")
+
+    # Without a report CrystalX calls every structure invalid, which means nothing.
+    if alerts is not None and metrics.get("is_structure_valid") is False:
+        checks.append(f"CrystalX's own structure check failed: {metrics.get('structure_mes', 'no reason given')}")
 
     codes = {alert.split("_ALERT_")[0].removeprefix("PLAT") for level in (alerts or {}).values() for alert in level}
     if codes & {"041", "043"}:

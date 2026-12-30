@@ -72,7 +72,8 @@ def test_restart_marks_unfinished_jobs_failed(quiet, settings, add_dataset):
     assert JobStore(settings).get(job["job_id"])["state"] == "failed"
 
 
-def test_missing_programs_are_named(quiet, settings, add_dataset, repo):
+def test_missing_programs_are_named(quiet, settings, add_dataset, repo, monkeypatch):
+    monkeypatch.setattr("crystalx_connector.config.shutil.which", lambda tool: None)  # ignore a real PLATON
     tool = repo / "scripts" / "platon"
     mode = tool.stat().st_mode
     tool.chmod(stat.S_IRUSR)
