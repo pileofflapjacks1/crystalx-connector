@@ -38,7 +38,7 @@ WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world
 
 
 def _public(job: dict) -> dict[str, Any]:
-    return {k: v for k, v in job.items() if k != "digest" and v is not None}
+    return {k: v for k, v in job.items() if k not in ("digest", "pid") and v is not None}
 
 
 def _friendly(function):
@@ -98,7 +98,7 @@ def build_server(settings: Settings, store: JobStore | None = None) -> MCPServer
         Unchanged data that already has a finished job returns that job, unless rerun is true.
         """
         job, created = store.submit_dataset(dataset, rerun)
-        return {"started": created, **_public(job)}
+        return {**_public(job), "started": created}  # not the start time in the record
 
     @tool("Predict elements from a .res file", WRITE)
     def predict_elements(res_text: str, label: str = "pasted .res") -> dict[str, Any]:
@@ -106,7 +106,7 @@ def build_server(settings: Settings, store: JobStore | None = None) -> MCPServer
 
         No SHELX programs are needed. There is no refinement, hydrogen placement or validation.
         """
-        return {"started": True, **_public(store.submit_res(res_text, label))}
+        return {**_public(store.submit_res(res_text, label)), "started": True}
 
     @tool("List jobs", READ)
     def list_jobs(limit: int = 20) -> dict[str, Any]:
