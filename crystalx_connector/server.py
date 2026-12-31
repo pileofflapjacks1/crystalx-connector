@@ -18,7 +18,7 @@ from mcp.types import ToolAnnotations
 from .config import Settings
 from .datasets import CASE, UserError, scan
 from .jobs import JobStore
-from .review import FINAL, build_review
+from .review import FINAL, build_review, compare_runs
 
 INSTRUCTIONS = """Runs CrystalX crystal structure analysis on a lab server.
 Results are proposals: a crystallographer must approve every structure.
@@ -93,12 +93,14 @@ def build_server(settings: Settings, store: JobStore | None = None) -> MCPServer
         return {"total": len(rows), "datasets": rows[:max(1, min(limit, 200))]}
 
     @tool("Start structure analysis", WRITE)
-    def start_analysis(dataset: str, rerun: bool = False) -> dict[str, Any]:
+    def start_analysis(dataset: str, rerun: bool = False, keep_all_atoms: bool = False) -> dict[str, Any]:
         """Run the full CrystalX pipeline on one inbox dataset, in the background.
 
         Unchanged data that already has a finished job returns that job, unless rerun is true.
+        keep_all_atoms: a second, non-standard run without CrystalX's step that deletes atoms. Use it
+        after a standard run whose review says that atoms were deleted, then compare the two.
         """
-        job, created = store.submit_dataset(dataset, rerun)
+        job, created = store.submit_dataset(dataset, rerun, keep_all_atoms)
         return {**_public(job), "started": created}  # not the start time in the record
 
     @tool("Predict elements from a .res file", WRITE)
@@ -136,7 +138,15 @@ def build_server(settings: Settings, store: JobStore | None = None) -> MCPServer
         needs_checking lists what the crystallographer should look at.
         """
         job = finished(job_id)
-        return {"job_id": job_id, "source": job["source"], **build_review(store.work_dir(job_id), job["kind"])}
+        review = build_review(store.work_dir(job_id), job["kind"])
+        other = store.other_run(job)
+        if other:
+            review["needs_checking"].insert(1, compare_runs(
+                review, build_review(store.work_dir(other["job_id"]), other["kind"]), other["job_id"]))
+        elif review["atoms_deleted"] and job["kind"] == "full":
+            review["needs_checking"].append("A second run can keep the deleted atoms, for comparison: "
+                                            "start_analysis with keep_all_atoms=true.")
+        return {"job_id": job_id, "source": job["source"], **review}
 
     @tool("Get result file", READ)
     def get_result_file(job_id: str, file: Literal["ins", "cif", "xyz", "checkcif"]) -> dict[str, Any]:

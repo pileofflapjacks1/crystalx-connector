@@ -18,7 +18,7 @@ CrystalX's known problems enter at steps 2 and 4:
 - **Step 2** can delete real atoms ([issue 1](https://github.com/InternScience/CrystalX/issues/1)), leave out an element with a small share of the formula ([issue 4](https://github.com/InternScience/CrystalX/issues/4)), and write the wrong cell contents, which gives the CIF a wrong formula and density ([issue 2](https://github.com/InternScience/CrystalX/issues/2)).
 - **Step 4** has no rule for placing hydrogens on water and some OH groups ([issue 3](https://github.com/InternScience/CrystalX/issues/3)).
 
-The review warns about each of these, but cannot fix them.
+The review warns about each of these. A second run can avoid the deletion; the rest has to be corrected by hand.
 
 Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job status, log extracts from failed runs, review results, and any output file it asks for. Reflection data embedded in a `.cif` is left out.
 
@@ -26,7 +26,7 @@ Raw `.hkl` data stays on the lab machine. Claude receives dataset names, job sta
 | --- | --- |
 | `check_setup` | Is anything missing on the server? |
 | `list_datasets` | `.ins`/`.hkl` pairs in the inbox and their latest job |
-| `start_analysis` | Run the full pipeline in the background |
+| `start_analysis` | Run the full pipeline in the background, optionally keeping atoms CrystalX would delete |
 | `predict_elements` | Elements only, from pasted `.res` text (no SHELX needed) |
 | `list_jobs`, `get_job` | Progress and errors |
 | `get_review` | Formula, R factors, uncertain atoms, CheckCIF alerts |
@@ -166,7 +166,7 @@ Elements-only predictions were run on three solved structures from cctbx's test 
 - Only the first SHELXT solution is used. Others are flagged.
 - CrystalX can only assign elements listed in the input `SFAC` line. List every element that could be present. It can also leave out a listed element with a small share of the formula; the review warns when it does.
 - CrystalX has no rule for placing H on water and some other O and N sites. The review names those atoms.
-- CrystalX deletes the weakest atoms when their number does not divide the cell contents, which happens with atoms on symmetry elements and with fractional formulas. In trials nearly all of these atoms were real. The review warns about it and names the ones that left a residual peak behind, but cannot restore them. To find those peaks, the connector repeats CrystalX's last refinement with 100 peaks listed instead of 20.
+- CrystalX deletes the weakest atoms when their number does not divide the cell contents, which happens with atoms on symmetry elements and with fractional formulas. In trials nearly all of these atoms were real. The review warns about it and names the ones that left a residual peak behind. `start_analysis` with `keep_all_atoms` makes a second run without that step, and the review compares the two. The second run is not standard CrystalX, and it also keeps atoms that SHELXT placed wrongly. To find those peaks, the connector repeats CrystalX's last refinement with 100 peaks listed instead of 20.
 - Old jobs are never cleaned up.
 - Check the licence terms for SHELX, PLATON and CrystalX before offering this as a shared service. The CrystalX repository has no licence file.
 

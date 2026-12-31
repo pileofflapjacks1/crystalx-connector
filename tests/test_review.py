@@ -2,8 +2,8 @@
 
 import pytest
 
-from crystalx_connector.review import (composition_mismatch, deleted_atom_peaks, deleted_atoms, dropped_elements,
-                                       peak_list_cut_off, unplaced_hydrogens)
+from crystalx_connector.review import (compare_runs, composition_mismatch, deleted_atom_peaks, deleted_atoms,
+                                       dropped_elements, kept_atoms, peak_list_cut_off, unplaced_hydrogens)
 
 HEAD = "TITL x\nCELL 0.71 10 10 10 90 100 90\nZERR 4 0.001 0.001 0.001 0 0.01 0\nLATT 1\nSYMM -X,0.5+Y,0.5-Z\n"
 SUPPLIED = HEAD + "SFAC C H N O\nUNIT 8 12 4 4\nTREF\nHKLF 4\nEND\n"  # C2 H3 N O, Z = 4
@@ -119,3 +119,21 @@ def test_a_full_peak_list_is_noticed():
     assert peak_list_cut_off(peaks(("0.1000", "0.1000", "0.1000", 4.2), ("0.2000", "0.1000", "0.1000", 1.8)))
     assert not peak_list_cut_off(peaks(("0.1000", "0.1000", "0.1000", 4.2), ("0.2000", "0.1000", "0.1000", 0.8)))
     assert not peak_list_cut_off("HKLF 4\nEND\n")
+
+
+def test_kept_atoms_are_named_with_their_displacement():
+    payload = {"atoms": [{"predicted_symbol": s} for s in ("Cl", "C", "C", "O", "C")]}
+    cif = ("CL1 Cl 0.1234(5) 0.2000(3) 0.500000 0.0500(12) Uani 1 1 d . . . . .\nC1 C 0.1 0.2 -0.3 0.0400(2) Uani 1 1 d . . .\n"
+           "C2 C 0.1 0.2 0.3 0.05 Uiso 1 1 d . . .\nO1 O 1.1(2) 0.2 0.3 1.2(4) Uani 1 1 d . . .\nH1 H 0.1 0.2 0.3 9.9 Uiso 1 1 calc R . .\n")
+    assert kept_atoms(payload, 2, cif) == [{"atom": "O1", "relative_displacement": 24.0},
+                                           {"atom": "C3", "relative_displacement": None}]  # not in the .cif
+    assert kept_atoms(payload, 0, cif) == []
+    assert kept_atoms(payload, 1, "") == [{"atom": "C3", "relative_displacement": None}]
+
+
+@pytest.mark.parametrize("r1, kept, message", [(0.03, 2, "atoms are real"), (0.32, 2, "may not be real"), (0.30, 0, "should agree")])
+def test_the_two_runs_are_compared_the_same_way_round(r1, kept, message):
+    second = {"kept_atoms": [], "kept_atoms_total": kept, "refinement": {"r1": r1}}
+    standard = {"refinement": {"r1": 0.30}}
+    for line in (compare_runs(second, standard, "x"), compare_runs(standard, second, "x")):
+        assert line.startswith(f"R1 is {r1} with all atoms kept and 0.3 in the standard run") and message in line
