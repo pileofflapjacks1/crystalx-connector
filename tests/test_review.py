@@ -2,7 +2,8 @@
 
 import pytest
 
-from crystalx_connector.review import composition_mismatch, deleted_atoms, dropped_elements, unplaced_hydrogens
+from crystalx_connector.review import (composition_mismatch, deleted_atom_peaks, deleted_atoms, dropped_elements,
+                                       unplaced_hydrogens)
 
 HEAD = "TITL x\nCELL 0.71 10 10 10 90 100 90\nZERR 4 0.001 0.001 0.001 0 0.01 0\nLATT 1\nSYMM -X,0.5+Y,0.5-Z\n"
 SUPPLIED = HEAD + "SFAC C H N O\nUNIT 8 12 4 4\nTREF\nHKLF 4\nEND\n"  # C2 H3 N O, Z = 4
@@ -70,3 +71,45 @@ def test_supplied_elements_that_could_not_be_chosen_are_named():
     text = SUPPLIED.replace("SFAC C H N O", "SFAC C H Cl I").replace("UNIT 8 12 4 4", "UNIT 18 10 4.22 1.78")
     assert dropped_elements(text, ["C", "Cl"]) == ["I"]
     assert dropped_elements(SUPPLIED, ["C", "N", "O"]) == []
+
+
+def peaks(*rows):
+    return "HKLF 4\nEND\n" + "".join(f"Q{i}    1  {x}  {y}  {z}  11.00000  0.05    {h}\n"
+                                    for i, (x, y, z, h) in enumerate(rows, 1))
+
+
+def found(*places, latt=1):
+    return (HEAD.replace("LATT 1", f"LATT {latt}") + "SFAC C H N O\nUNIT 8 12 4 4\n"
+            + "".join(f"C00{i}  1  {x}  {y}  {z}  11.00000  0.02  5.1\n" for i, (x, y, z) in enumerate(places, 1))
+            + "HKLF 4\n")
+
+
+def test_peaks_left_by_deleted_atoms_are_found():
+    text = found(("0.10000", "0.10000", "0.10000"), ("0.30000", "0.20000", "0.40000"), ("0.70000", "0.60000", "0.20000"))
+    left = peaks(("0.1000", "0.1000", "0.1000", 4.2),  # at the atom that was kept
+                 ("0.3010", "0.2000", "0.4000", 3.5), ("0.7000", "0.6000", "0.2000", 0.9))  # the last is too small
+    assert deleted_atom_peaks(text, left, 2) == [{"atom": "C002", "peak": 3.5, "distance": 0.01},
+                                                 {"atom": "C003", "peak": None, "distance": None}]
+    assert deleted_atom_peaks(text, left, 0) == deleted_atom_peaks(text, left, 3) == []
+
+
+@pytest.mark.parametrize("latt, peak", [
+    (1, ("-0.3000", "0.7000", "0.1000")),   # -X, 0.5+Y, 0.5-Z
+    (1, ("0.7000", "-0.2000", "1.6000")),   # inversion and whole cells
+    (7, ("0.8000", "0.7000", "0.4000")),    # C centring
+])
+def test_deleted_atoms_match_symmetry_copies(latt, peak):
+    text = found(("0.10000", "0.10000", "0.10000"), ("10.30000", "0.20000", "0.40000"), latt=latt)
+    assert deleted_atom_peaks(text, peaks((*peak, 2.0)), 1) == [{"atom": "C002", "peak": 2.0, "distance": 0.0}]
+
+
+def test_centring_and_inversion_are_not_assumed():
+    text = found(("0.10000", "0.10000", "0.10000"), ("0.30000", "0.20000", "0.40000"), latt=-1)
+    left = peaks(("0.7000", "0.8000", "0.6000", 2.0), ("0.8000", "0.7000", "0.4000", 2.0))
+    assert deleted_atom_peaks(text, left, 1)[0]["peak"] is None
+
+
+def test_distance_in_a_skewed_cell():
+    text = found(("0.10000", "0.10000", "0.10000"), ("0.00000", "0.00000", "0.00000"))
+    left = peaks(("0.0200", "0.0000", "0.0200", 2.0))  # 2 * 0.2 * sin(50 deg) = 0.257 A across the 100 degree angle
+    assert deleted_atom_peaks(text, left, 1)[0]["distance"] == pytest.approx(0.26)

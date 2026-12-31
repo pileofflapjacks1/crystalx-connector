@@ -7,8 +7,10 @@ calibrated against solved structures.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
+from itertools import product
 from pathlib import Path
 
 from .datasets import CASE
@@ -17,13 +19,19 @@ MIN_PROBABILITY = 0.90
 MAX_R1 = 0.10
 MAX_WR2 = 0.25
 MAX_Q1 = 1.0  # e/A^3
+MAX_PEAK_DISTANCE = 0.3  # A, between a deleted atom and a residual peak
 MAX_ATOMS_LISTED = 40
 PEAK_TABLE = "Distances to nearest atoms"
 # SHELXL .lst: "Q1  1  x y z  sof U  height  0.82 C10  1.04 H10A ..."
 PEAK = re.compile(r"^\s*Q\d+\s+\d+(?:\s+-?\d+\.\d+){5}\s+(\d+\.\d+)((?:\s+\d+\.\d+\s+[A-Z]\S*)+)\s*$", re.MULTILINE)
 TRIMMED = re.compile(r"trim_tail=(\d+)")  # CrystalX's log line when it deletes SHELXT atoms
 HFIX_H = {"13": 1, "23": 2, "43": 1, "93": 2, "137": 3, "147": 1, "153": 1, "163": 1}  # H per atom for CrystalX's HFIX codes
-CENTRING = {1: 1, 2: 2, 3: 3, 4: 4, 5: 2, 6: 2, 7: 2}  # SHELX LATT number: lattice points per cell
+# SHELX LATT number: lattice points per cell
+CENTRING = {1: [(0, 0, 0)], 2: [(0, 0, 0), (.5, .5, .5)], 3: [(0, 0, 0), (2/3, 1/3, 1/3), (1/3, 2/3, 2/3)],
+            4: [(0, 0, 0), (0, .5, .5), (.5, 0, .5), (.5, .5, 0)], 5: [(0, 0, 0), (0, .5, .5)],
+            6: [(0, 0, 0), (.5, 0, .5)], 7: [(0, 0, 0), (.5, .5, 0)]}
+SYMM_TERM = re.compile(r"([+-]?)(?:([XYZ])|(\d*\.?\d+)(?:/(\d+))?)")
+RES_PEAK = re.compile(r"^Q\d+\s+\d+((?:\s+-?\d+\.\d+){3})(?:\s+-?\d+\.\d+){2}\s+(\d+\.\d+)", re.MULTILINE)
 ALERT = re.compile(r"(\S*_ALERT_(\d)_([ABCG]))\s+(.*)")
 
 # In trials with the published weights, most wrong elements scored close to 1.0.
@@ -110,6 +118,15 @@ def _elements(cards: dict) -> list[str]:
     return found
 
 
+def _atom_rows(cards: dict) -> list[tuple[str, list[str]]]:
+    """(name, [sfac, x, y, z, sof, ...]) for each atom, in file order."""
+    elements = len(_elements(cards))
+    # name sfac x y z sof U: only atoms have a whole number followed by decimal coordinates
+    return [(card, row) for card, rows in cards.items() for row in rows
+            if (card not in ("ZERR", "PLAN", "SIZE") and len(row) >= 5 and row[0].isdigit()
+                and 1 <= int(row[0]) <= elements and all("." in w for w in row[1:5]))]
+
+
 def supplied_cell(text: str) -> dict[str, float]:
     """Non-hydrogen atoms per unit cell according to SFAC and UNIT."""
     cards = _cards(text)
@@ -122,16 +139,12 @@ def refined_cell(text: str) -> tuple[dict[str, float], int]:
     """Non-hydrogen atoms per unit cell from the atom list, and the number of general positions."""
     cards = _cards(text)
     lattice = int(cards["LATT"][0][0]) if "LATT" in cards else 1
-    positions = (1 + len(cards.get("SYMM", []))) * CENTRING[abs(lattice)] * (2 if lattice > 0 else 1)
+    positions = (1 + len(cards.get("SYMM", []))) * len(CENTRING[abs(lattice)]) * (2 if lattice > 0 else 1)
     names, cell = _elements(cards), Counter()
-    for card, rows in cards.items():
-        for row in rows:
-            # name sfac x y z sof U: only atoms have a whole number followed by decimal coordinates
-            if (card not in ("ZERR", "PLAN", "SIZE") and len(row) >= 5 and row[0].isdigit()
-                    and 1 <= int(row[0]) <= len(names) and all("." in w for w in row[1:5])):
-                if abs(float(row[4])) >= 15:
-                    return {}, positions  # occupancy tied to a free variable: not worth guessing
-                cell[names[int(row[0]) - 1]] += float(row[4]) % 10 * positions  # 10.5 = half, fixed
+    for _, row in _atom_rows(cards):
+        if abs(float(row[4])) >= 15:
+            return {}, positions  # occupancy tied to a free variable: not worth guessing
+        cell[names[int(row[0]) - 1]] += float(row[4]) % 10 * positions  # 10.5 = half, fixed
     return {e: n for e, n in cell.items() if e not in ("H", "D")}, positions
 
 
@@ -154,6 +167,57 @@ def composition_mismatch(supplied_text: str, refined_text: str) -> str | None:
         return " ".join(f"{e}{cell[e] / units:.3g}" for e in elements if cell.get(e))
 
     return f"supplied {show(supplied)}, found {show(refined)} per {'formula unit' if zerr else 'unit cell'}, without H"
+
+
+def _images(cards: dict, point: list[float]) -> list[list[float]]:
+    """Every symmetry copy of a fractional position, ignoring whole-cell shifts."""
+    lattice = int(cards["LATT"][0][0]) if "LATT" in cards else 1
+    images = []
+    for operation in ["X,Y,Z"] + ["".join(words).upper() for words in cards.get("SYMM", [])]:
+        moved = []
+        for part in operation.split(","):
+            total = 0.0
+            for sign, axis, number, divisor in SYMM_TERM.findall(part):
+                value = point["XYZ".index(axis)] if axis else float(number) / float(divisor or 1)
+                total += -value if sign == "-" else value
+            moved.append(total)
+        for direction in (1, -1) if lattice > 0 else (1,):
+            images += [[direction * m + s for m, s in zip(moved, shift)] for shift in CENTRING[abs(lattice)]]
+    return images
+
+
+def _distance(cards: dict, p: list[float], q: list[float]) -> float:
+    """Shortest distance in A between p and any symmetry copy of q."""
+    a, b, c, *angles = map(float, cards["CELL"][0][1:7])
+    alpha, beta, gamma = (math.cos(math.radians(angle)) for angle in angles)
+    shortest = math.inf
+    for image in _images(cards, q):
+        base = [i - j - round(i - j) for i, j in zip(image, p)]
+        for shift in product((-1, 0, 1), repeat=3):
+            x, y, z = (a * (base[0] + shift[0]), b * (base[1] + shift[1]), c * (base[2] + shift[2]))
+            shortest = min(shortest, x * x + y * y + z * z + 2 * (y * z * alpha + x * z * beta + x * y * gamma))
+    return math.sqrt(max(shortest, 0))
+
+
+def deleted_atom_peaks(found_text: str, refined_text: str, deleted: int) -> list[dict]:
+    """For each atom CrystalX deleted, the large residual peak at its place, or None.
+
+    CrystalX deletes from the end of SHELXT's list, so the last atoms are the deleted ones.
+    """
+    cards = _cards(found_text)
+    atoms = _atom_rows(cards)
+    if not 0 < deleted < len(atoms) or "CELL" not in cards:
+        return []
+    peaks = [([float(w) for w in xyz.split()], float(height)) for xyz, height in RES_PEAK.findall(refined_text)
+             if float(height) > MAX_Q1]
+    rows = []
+    for name, row in atoms[-deleted:]:
+        # 10.5 is 0.5 held fixed
+        place = [v - math.copysign(10, v) if abs(v) > 5 else v for v in map(float, row[1:4])]
+        near = min(((_distance(cards, place, xyz), height) for xyz, height in peaks), default=(math.inf, 0))
+        found = near[0] <= MAX_PEAK_DISTANCE
+        rows.append({"atom": name, "peak": near[1] if found else None, "distance": round(near[0], 2) if found else None})
+    return rows
 
 
 def dropped_elements(supplied_text: str, choices: list[str]) -> list[str]:
@@ -196,14 +260,28 @@ def build_review(work: Path, kind: str) -> dict:
     if elements:
         checks.append(f"{len(elements)} element assignment(s) are below {MIN_PROBABILITY:.0%} or were forced to match the formula.")
 
-    review["atoms_deleted"] = deleted_atoms(work)
-    if review["atoms_deleted"]:
-        checks.append(f"CrystalX deleted {review['atoms_deleted']} atom(s) that SHELXT had found, because the atom count did not "
-                      "divide the cell contents. They may be real, so the structure may be incomplete.")
-
     # The first refinement result that exists, latest first. Elements-only jobs have just the .ins.
     results = (f"{FINAL}.res", f"{CASE}_AIhydro.res", f"{CASE}_AI.ins")
     supplied = work / (f"{CASE}.res" if kind == "heavy_only" else f"{CASE}.ins")
+    refined = next(work / name for name in results if _has_text(work / name))
+
+    review["atoms_deleted"] = deleted_atoms(work)
+    if review["atoms_deleted"]:
+        message = (f"CrystalX deleted {review['atoms_deleted']} atom(s) that SHELXT had found, because the atom count did not "
+                   "divide the cell contents. They may be real, so the structure may be incomplete.")
+        solution = work / f"{CASE}_a.res"
+        if kind != "heavy_only" and _has_text(solution):
+            places = deleted_atom_peaks(solution.read_text(errors="replace"), refined.read_text(errors="replace"),
+                                        review["atoms_deleted"])
+            review["deleted_atom_peaks"] = places[:MAX_ATOMS_LISTED]
+            real = [p for p in places if p["peak"]]
+            if real:
+                names = ", ".join(f"{p['atom']} ({p['peak']} e/Å³)" for p in real[:MAX_ATOMS_LISTED])
+                more = f" and {len(real) - MAX_ATOMS_LISTED} more" if len(real) > MAX_ATOMS_LISTED else ""
+                message += (f" At {len(real)} of the {len(places)} place(s) a large residual peak is left, so these SHELXT atoms "
+                            f"are probably real: {names}{more}.")
+        checks.append(message)
+
     choices = [e["symbol"] for e in heavy["candidate_elements"]]
     dropped = dropped_elements(supplied.read_text(errors="replace"), choices)
     review["elements_dropped"] = dropped
@@ -212,7 +290,6 @@ def build_review(work: Path, kind: str) -> dict:
                       "was too small for the number of atoms. Any such atom has been given as another element.")
     checks.append(f"CrystalX could only choose from these elements: {', '.join(choices)}. "
                   "If any other element is present, it has been given as one of these.")
-    refined = next(work / name for name in results if _has_text(work / name))
     mismatch = composition_mismatch(supplied.read_text(errors="replace"), refined.read_text(errors="replace"))
     if mismatch:
         checks.append(f"The composition differs from the formula in the input file: {mismatch}. "
