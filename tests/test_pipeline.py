@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from conftest import INS
 from crystalx_connector.jobs import JobStore
 from crystalx_connector.review import SCORE_WARNING, build_review
 
@@ -24,6 +25,7 @@ def test_full_run(store, add_dataset, wait):
     assert SCORE_WARNING in review["needs_checking"]
     assert review["refinement"]["r1"] == 0.0412
     assert review["large_residual_peaks"] == []
+    assert not (work / "case_peaks.res").exists()  # nothing was deleted
     assert len(review["checkcif"]["B"]) == 1 and len(review["checkcif"]["C"]) == 1
     # Labels in the review must exist in the structure that was refined.
     names = {line.split()[0] for line in (work / "case_AI.ins").read_text().splitlines() if line.split()}
@@ -46,6 +48,20 @@ def test_review_flags_problems(store, add_dataset, wait, monkeypatch, mode, mess
     job, work = run(store, wait, add_dataset())
     assert job["state"] == "done", store.log_tail(job["job_id"])
     assert any(message in check for check in build_review(work, "full")["needs_checking"])
+
+
+@pytest.mark.parametrize("mode, peak", [("", 2.5), ("final_refine_fails", 2.5), ("peaks_fail", None)])
+def test_more_peaks_are_listed_when_atoms_were_deleted(store, add_dataset, wait, monkeypatch, mode, peak):
+    monkeypatch.setenv("FAKE_MODE", mode)
+    ins = INS.replace("UNIT 8 14 2 2", "UNIT 6 14 2 2")  # 10 atoms per cell: CrystalX cuts 6 to 5
+    job, work = run(store, wait, add_dataset(ins=ins))
+    assert job["state"] == "done", store.log_tail(job["job_id"])
+    review = build_review(work, "full")
+    assert review["atoms_deleted"] == 1
+    assert [(p["atom"], p["peak"]) for p in review["deleted_atom_peaks"]] == [("C006", peak)]
+    assert (work / "case_peaks.res").exists() == bool(peak)
+    assert "PLAN 20" in (work / "case_AIhydroWeight.ins").read_text()  # CrystalX's files are untouched
+    assert not list(store.folder(job["job_id"]).glob("tmp*"))
 
 
 def test_no_structure_verdict_without_checkcif(store, add_dataset, wait, monkeypatch):

@@ -24,14 +24,17 @@ import secrets
 import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 from .config import Settings
 from .datasets import CASE, UserError, clean_shelx_text, scan
+from .review import FINAL, PEAKS, deleted_atoms
 
 ACTIVE = ("queued", "running")
+PEAKS_LISTED = 100  # CrystalX asks SHELXL for 20, too few when many atoms are missing
 ORPHAN_GRACE_S = 10  # extra time before stopping a pipeline whose connector has closed
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 # Newest file wins: which step of run_demo.sh has been reached.
@@ -257,7 +260,45 @@ class JobStore:
                 process.wait()
                 error = f"Stopped after the {settings.timeout_s} s time limit."
         error = error or self._missing_output(job_id, kind)
+        if kind == "full" and not error:
+            try:
+                self._list_more_peaks(job_id, env, turn)
+            except (OSError, subprocess.SubprocessError):
+                pass  # the review then uses CrystalX's own, shorter list
         self._finish(job_id, kind, error)
+
+    def _list_more_peaks(self, job_id: str, env: dict, turn: int) -> None:
+        """If CrystalX deleted atoms, repeat its last refinement with a longer list of residual peaks.
+
+        Only the new .res is kept. CrystalX's own files are not changed.
+        """
+        work, shelxl = self.work_dir(job_id), self.settings.program("shelxl")
+        last = next((n for n in (FINAL, f"{CASE}_AIhydro")
+                     if (work / f"{n}.res").exists() and (work / f"{n}.res").stat().st_size), None)
+        if not deleted_atoms(work) or last is None or shelxl is None:
+            return
+        text, changed = re.subn(r"^PLAN\b.*$", f"PLAN {PEAKS_LISTED}", (work / f"{last}.ins").read_text(errors="replace"),
+                                flags=re.MULTILINE)
+        if not changed:
+            return
+        remaining = self.settings.timeout_s - (time.time() - self._read(job_id)["started"])
+        with tempfile.TemporaryDirectory(dir=self.folder(job_id)) as temp:
+            stem = Path(PEAKS).stem
+            (Path(temp) / f"{stem}.ins").write_text(text)
+            shutil.copyfile(work / f"{last}.hkl", Path(temp) / f"{stem}.hkl")
+            process = subprocess.Popen([shelxl, stem], cwd=temp, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                                       pass_fds=(turn, self._held[job_id]))
+            self._update(job_id, pid=process.pid)
+            try:
+                process.wait(timeout=max(remaining, 1))
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                return
+            result = Path(temp) / PEAKS
+            if process.returncode == 0 and result.exists() and result.stat().st_size:
+                result.replace(work / PEAKS)
 
     def _missing_output(self, job_id: str, kind: str) -> str | None:
         """run_demo.sh can exit 0 without a structure, so look for the results."""

@@ -28,6 +28,8 @@ def shelxt(prefix):
 
 
 def shelxl(prefix):
+    if MODE == "peaks_fail" and prefix == "case_peaks":
+        sys.exit(1)
     if (MODE == "final_refine_fails" and prefix.endswith("Weight")) or (
             MODE == "hydro_refine_fails" and prefix.endswith("hydro")):
         Path(prefix + ".res").write_text("")
@@ -51,7 +53,9 @@ def shelxl(prefix):
         head + ["WGHT 0.1", "FVAR 1.0"] + atoms + ["HKLF 4", "REM  case in P-1",
         "REM wR2 = 0.1101, GooF = S = 1.050, Restrained GooF = 1.050 for all data",
         f"REM R1 = {r1} for 900 Fo > 4sig(Fo) and 0.06 for all 1000 data", "END", "WGHT 0.05 0.1",
-        f"Q1 1 0.1 0.2 0.3 11.0 0.05 {q1}", ""]))
+        f"Q1 1 0.1 0.2 0.3 11.0 0.05 {q1}"]
+        # only a longer list reaches the peak at the last SHELXT atom
+        + ["Q2 1 0.45 0.46 0.10 11.0 0.05 2.5"] * ("PLAN 100" in head) + [""]))
     names = [line.split()[0] for line in atoms]
     Path(prefix + ".lst").write_text("connectivity table\n" + "\n".join(
         f"{a} - {b}" for a, b in zip(names, names[1:] + names[:1])) + "\nReflections\n"
