@@ -47,6 +47,11 @@ class Settings:
     def script(self) -> Path:
         return self.inference_repo / "scripts" / "run_demo.sh"
 
+    def program(self, tool: str) -> str | None:
+        """Path of a SHELX tool, looked up the way run_demo.sh does."""
+        local = self.script.parent / tool
+        return str(local) if os.access(local, os.X_OK) else shutil.which(tool)
+
     def missing(self, kind: str) -> list[str]:
         """What still has to be installed before a job of this kind can run."""
         problems = []
@@ -59,8 +64,7 @@ class Settings:
                 problems.append(f"{name} checkpoint ({CHECKPOINTS[name][0]})")
         if kind == "full":
             for tool in SHELX_TOOLS:
-                local = self.script.parent / tool
-                if not (os.access(local, os.X_OK) or shutil.which(tool)):
+                if self.program(tool) is None:
                     problems.append(tool)
         return problems
 
@@ -68,8 +72,7 @@ class Settings:
         """Installed programs that the system will not run, e.g. blocked by macOS."""
         problems = []
         for tool in SHELX_TOOLS:
-            local = self.script.parent / tool
-            path = str(local) if os.access(local, os.X_OK) else shutil.which(tool)
+            path = self.program(tool)
             if path is None:
                 continue  # missing() reports it
             with tempfile.TemporaryDirectory() as empty:

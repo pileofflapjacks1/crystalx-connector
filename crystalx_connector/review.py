@@ -39,6 +39,7 @@ SCORE_WARNING = ("Atoms not listed as uncertain can still be wrong, often with a
                  "Check every C/N/O/F assignment against geometry and the expected formula.")
 
 FINAL = f"{CASE}_AIhydroWeight"
+PEAKS = f"{CASE}_peaks.res"  # written by jobs.py: the last refinement again, with more residual peaks listed
 
 
 def _json(path: Path):
@@ -199,6 +200,12 @@ def _distance(cards: dict, p: list[float], q: list[float]) -> float:
     return math.sqrt(max(shortest, 0))
 
 
+def peak_list_cut_off(refined_text: str) -> bool:
+    """SHELXL lists a fixed number of peaks, highest first. True if large ones may have been left out."""
+    heights = [float(height) for _, height in RES_PEAK.findall(refined_text)]
+    return bool(heights) and min(heights) > MAX_Q1
+
+
 def deleted_atom_peaks(found_text: str, refined_text: str, deleted: int) -> list[dict]:
     """For each atom CrystalX deleted, the large residual peak at its place, or None.
 
@@ -268,18 +275,22 @@ def build_review(work: Path, kind: str) -> dict:
     review["atoms_deleted"] = deleted_atoms(work)
     if review["atoms_deleted"]:
         message = (f"CrystalX deleted {review['atoms_deleted']} atom(s) that SHELXT had found, because the atom count did not "
-                   "divide the cell contents. They may be real, so the structure may be incomplete.")
+                   "divide the cell contents. In trials nearly all such atoms were real.")
         solution = work / f"{CASE}_a.res"
         if kind != "heavy_only" and _has_text(solution):
-            places = deleted_atom_peaks(solution.read_text(errors="replace"), refined.read_text(errors="replace"),
-                                        review["atoms_deleted"])
+            listed = (work / PEAKS if _has_text(work / PEAKS) else refined).read_text(errors="replace")
+            places = deleted_atom_peaks(solution.read_text(errors="replace"), listed, review["atoms_deleted"])
             review["deleted_atom_peaks"] = places[:MAX_ATOMS_LISTED]
             real = [p for p in places if p["peak"]]
             if real:
                 names = ", ".join(f"{p['atom']} ({p['peak']} e/Å³)" for p in real[:MAX_ATOMS_LISTED])
                 more = f" and {len(real) - MAX_ATOMS_LISTED} more" if len(real) > MAX_ATOMS_LISTED else ""
-                message += (f" At {len(real)} of the {len(places)} place(s) a large residual peak is left, so these SHELXT atoms "
-                            f"are probably real: {names}{more}.")
+                message += (f" The structure is probably incomplete. At {len(real)} of the {len(places)} place(s) a large residual "
+                            f"peak is left, so these SHELXT atoms are probably real: {names}{more}.")
+            elif places:
+                message += " But no large residual peak is left at their places, so check whether anything is missing."
+            if len(real) < len(places) and peak_list_cut_off(listed):
+                message += " SHELXL's list of peaks was full, so there may be peaks at other places too."
         checks.append(message)
 
     choices = [e["symbol"] for e in heavy["candidate_elements"]]

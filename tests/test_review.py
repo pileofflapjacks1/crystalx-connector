@@ -3,7 +3,7 @@
 import pytest
 
 from crystalx_connector.review import (composition_mismatch, deleted_atom_peaks, deleted_atoms, dropped_elements,
-                                       unplaced_hydrogens)
+                                       peak_list_cut_off, unplaced_hydrogens)
 
 HEAD = "TITL x\nCELL 0.71 10 10 10 90 100 90\nZERR 4 0.001 0.001 0.001 0 0.01 0\nLATT 1\nSYMM -X,0.5+Y,0.5-Z\n"
 SUPPLIED = HEAD + "SFAC C H N O\nUNIT 8 12 4 4\nTREF\nHKLF 4\nEND\n"  # C2 H3 N O, Z = 4
@@ -113,3 +113,9 @@ def test_distance_in_a_skewed_cell():
     text = found(("0.10000", "0.10000", "0.10000"), ("0.00000", "0.00000", "0.00000"))
     left = peaks(("0.0200", "0.0000", "0.0200", 2.0))  # 2 * 0.2 * sin(50 deg) = 0.257 A across the 100 degree angle
     assert deleted_atom_peaks(text, left, 1)[0]["distance"] == pytest.approx(0.26)
+
+
+def test_a_full_peak_list_is_noticed():
+    assert peak_list_cut_off(peaks(("0.1000", "0.1000", "0.1000", 4.2), ("0.2000", "0.1000", "0.1000", 1.8)))
+    assert not peak_list_cut_off(peaks(("0.1000", "0.1000", "0.1000", 4.2), ("0.2000", "0.1000", "0.1000", 0.8)))
+    assert not peak_list_cut_off("HKLF 4\nEND\n")
