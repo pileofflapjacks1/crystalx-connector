@@ -166,7 +166,7 @@ Elements-only predictions were run on three solved structures from cctbx's test 
 - Only the first SHELXT solution is used. Others are flagged.
 - CrystalX can only assign elements listed in the input `SFAC` line. List every element that could be present. It can also leave out a listed element with a small share of the formula; the review warns when it does.
 - CrystalX has no rule for placing H on water and some other O and N sites. The review names those atoms.
-- CrystalX deletes the weakest atoms when their number does not divide the cell contents, which happens with atoms on symmetry elements and with fractional formulas. The review warns about it but cannot restore them.
+- CrystalX deletes the weakest atoms when their number does not divide the cell contents, which happens with atoms on symmetry elements and with fractional formulas. The review warns about it, and names the deleted atoms that left a residual peak behind, but cannot restore them.
 - Old jobs are never cleaned up.
 - Check the licence terms for SHELX, PLATON and CrystalX before offering this as a shared service. The CrystalX repository has no licence file.
 
