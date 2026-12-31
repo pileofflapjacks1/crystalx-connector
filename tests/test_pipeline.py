@@ -64,6 +64,31 @@ def test_more_peaks_are_listed_when_atoms_were_deleted(store, add_dataset, wait,
     assert not list(store.folder(job["job_id"]).glob("tmp*"))
 
 
+def test_second_run_keeps_the_atoms(store, add_dataset, wait):
+    name = add_dataset(ins=INS.replace("UNIT 8 14 2 2", "UNIT 6 14 2 2"))
+    standard, _ = run(store, wait, name)
+    assert store.other_run(standard) is None
+    second, created = store.submit_dataset(name, keep_all_atoms=True)
+    assert created and second["job_id"] != standard["job_id"]
+    second = wait(store, second["job_id"])
+    assert second["state"] == "done", store.log_tail(second["job_id"])
+    review = build_review(store.work_dir(second["job_id"]), "full")
+    assert (review["atoms_predicted"], review["atoms_deleted"], review["kept_atoms_total"]) == (6, 0, 1)
+    assert any("not a standard CrystalX run" in check for check in review["needs_checking"])
+    # Each kind of run is found again, and each points to the other.
+    assert store.submit_dataset(name)[0]["job_id"] == standard["job_id"]
+    assert store.submit_dataset(name, keep_all_atoms=True)[0]["job_id"] == second["job_id"]
+    assert store.other_run(standard)["job_id"] == second["job_id"]
+    assert store.other_run(second)["job_id"] == standard["job_id"]
+
+
+def test_second_run_says_when_nothing_was_at_stake(store, add_dataset, wait):
+    job = wait(store, store.submit_dataset(add_dataset(), keep_all_atoms=True)[0]["job_id"])
+    review = build_review(store.work_dir(job["job_id"]), "full")
+    assert review["kept_atoms_total"] == 0
+    assert any("makes no difference" in check for check in review["needs_checking"])
+
+
 def test_no_structure_verdict_without_checkcif(store, add_dataset, wait, monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "no_checkcif")
     _, work = run(store, wait, add_dataset())

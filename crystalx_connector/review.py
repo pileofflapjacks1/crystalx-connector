@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from itertools import product
 from pathlib import Path
+from statistics import median
 
 from .datasets import CASE
 
@@ -20,11 +21,15 @@ MAX_R1 = 0.10
 MAX_WR2 = 0.25
 MAX_Q1 = 1.0  # e/A^3
 MAX_PEAK_DISTANCE = 0.3  # A, between a deleted atom and a residual peak
+MAX_SPREAD = 8  # displacement of a kept atom, in medians of all atoms. Two false atoms had over 20, but a real one had 10.
 MAX_ATOMS_LISTED = 40
 PEAK_TABLE = "Distances to nearest atoms"
 # SHELXL .lst: "Q1  1  x y z  sof U  height  0.82 C10  1.04 H10A ..."
 PEAK = re.compile(r"^\s*Q\d+\s+\d+(?:\s+-?\d+\.\d+){5}\s+(\d+\.\d+)((?:\s+\d+\.\d+\s+[A-Z]\S*)+)\s*$", re.MULTILINE)
 TRIMMED = re.compile(r"trim_tail=(\d+)")  # CrystalX's log line when it deletes SHELXT atoms
+KEPT = re.compile(r"\] kept_atoms=(\d+)")  # logged by keep_atoms.py
+# SHELXL .cif: "C1 C 0.1234(5) 0.2 0.3 0.045(2) Uani 1 1 d . . ."
+CIF_ATOM = re.compile(r"^(\S+)\s+[A-Z][a-z]?(?:\s+-?[\d.]+(?:\(\d+\))?){3}\s+(-?[\d.]+)(?:\(\d+\))?\s+U(?:ani|iso)\s", re.MULTILINE)
 HFIX_H = {"13": 1, "23": 2, "43": 1, "93": 2, "137": 3, "147": 1, "153": 1, "163": 1}  # H per atom for CrystalX's HFIX codes
 # SHELX LATT number: lattice points per cell
 CENTRING = {1: [(0, 0, 0)], 2: [(0, 0, 0), (.5, .5, .5)], 3: [(0, 0, 0), (2/3, 1/3, 1/3), (1/3, 2/3, 2/3)],
@@ -50,15 +55,23 @@ def _has_text(path: Path) -> bool:
     return path.exists() and path.stat().st_size > 0
 
 
-def uncertain_elements(payload: dict) -> list[dict]:
-    seen, rows = Counter(), []
+def _labels(payload: dict) -> list[str]:
+    """Atom names in the refined structure, numbered the way update_shelxt does it."""
+    seen, names = Counter(), []
     for atom in payload["atoms"]:
+        seen[atom["predicted_symbol"]] += 1
+        names.append(f"{atom['predicted_symbol']}{seen[atom['predicted_symbol']]}")
+    return names
+
+
+def uncertain_elements(payload: dict) -> list[dict]:
+    rows = []
+    for name, atom in zip(_labels(payload), payload["atoms"]):
         symbol = atom["predicted_symbol"]
-        seen[symbol] += 1  # same numbering as update_shelxt, so labels match the .res
         chosen = next((c["probability"] for c in atom["topk"] if c["symbol"] == symbol), None)
         if atom["coverage_adjusted"] or chosen is None or chosen < MIN_PROBABILITY:
             rows.append({
-                "atom": f"{symbol}{seen[symbol]}",
+                "atom": name,
                 "assigned": symbol,
                 "probability": None if chosen is None else round(chosen, 3),
                 "candidates": {c["symbol"]: round(c["probability"], 3) for c in atom["topk"][:3]},
@@ -92,12 +105,28 @@ def checkcif_alerts(path: Path) -> dict | None:
     return alerts
 
 
-def deleted_atoms(work: Path) -> int:
-    """How many SHELXT atoms CrystalX dropped to make the count divide the cell contents."""
+def _logged(work: Path, pattern: re.Pattern) -> int | None:
+    """Sum of the numbers a pattern finds in the job's log, or None if it finds nothing."""
     for log in (work / "run.log", work.parent / "run.log"):
         if log.exists():
-            return sum(map(int, TRIMMED.findall(log.read_text(errors="replace"))))
-    return 0
+            numbers = pattern.findall(log.read_text(errors="replace"))
+            return sum(map(int, numbers)) if numbers else None
+    return None
+
+
+def deleted_atoms(work: Path) -> int:
+    """How many SHELXT atoms CrystalX dropped to make the count divide the cell contents."""
+    return _logged(work, TRIMMED) or 0
+
+
+def kept_atoms(payload: dict, kept: int, cif: str) -> list[dict]:
+    """The atoms a normal run would have deleted, with their displacement relative to the median atom."""
+    names = _labels(payload)
+    sizes = {name.upper(): float(u) for name, u in CIF_ATOM.findall(cif)}
+    known = [sizes[n.upper()] for n in names if n.upper() in sizes]
+    typical = median(known) if known else 0
+    return [{"atom": n, "relative_displacement": round(sizes[n.upper()] / typical, 1) if typical > 0 and n.upper() in sizes else None}
+            for n in names[len(names) - kept:]]
 
 
 def _cards(text: str) -> dict[str, list[list[str]]]:
@@ -254,6 +283,18 @@ def large_peaks(path: Path) -> list[dict]:
     return rows
 
 
+def compare_runs(review: dict, other: dict, other_id: str) -> str:
+    """One line on how a run that kept all atoms fits next to the standard run on the same data."""
+    kept, standard = (review, other) if "kept_atoms" in review else (other, review)
+    new, old = kept["refinement"]["r1"], standard["refinement"]["r1"]
+    line = f"R1 is {new} with all atoms kept and {old} in the standard run (other job: {other_id}). "
+    if not kept["kept_atoms_total"]:
+        return line + "No atoms were at stake, so the two runs should agree."
+    if new < old:
+        return line + "A clearly lower R1 suggests that the kept atoms are real, but any extra atoms lower it a little."
+    return line + "Keeping the atoms did not improve the fit, so some of them may not be real."
+
+
 def build_review(work: Path, kind: str) -> dict:
     checks: list[str] = [SCORE_WARNING]
     heavy = _json(work / f"{CASE}_AI_topk.json")
@@ -292,6 +333,24 @@ def build_review(work: Path, kind: str) -> dict:
             if len(real) < len(places) and peak_list_cut_off(listed):
                 message += " SHELXL's list of peaks was full, so there may be peaks at other places too."
         checks.append(message)
+
+    kept = _logged(work, KEPT)
+    if kept is not None:
+        cif = work / f"{FINAL}.cif"
+        atoms = kept_atoms(heavy, kept, cif.read_text(errors="replace") if cif.exists() else "")
+        review["kept_atoms_total"], review["kept_atoms"] = kept, atoms[:MAX_ATOMS_LISTED]
+        if not kept:
+            checks.append("This run was told to keep all SHELXT atoms, but a normal run would not delete any here, so it makes no difference.")
+        else:
+            more = f" and {kept - MAX_ATOMS_LISTED} more" if kept > MAX_ATOMS_LISTED else ""
+            checks.append(f"This is not a standard CrystalX run: it kept {kept} SHELXT atom(s) that CrystalX would delete: "
+                          f"{', '.join(a['atom'] for a in atoms[:MAX_ATOMS_LISTED])}{more}. Most such atoms were real in trials, "
+                          "but not all. Check that each makes chemical sense.")
+            doubtful = [f"{a['atom']} ({a['relative_displacement']:g}x)" for a in atoms
+                        if a["relative_displacement"] is not None and not 0 < a["relative_displacement"] <= MAX_SPREAD]
+            if doubtful:
+                checks.append("These kept atoms have displacement parameters far above the median or below zero: "
+                              f"{', '.join(doubtful)}. They may not be real, or may have the wrong element.")
 
     choices = [e["symbol"] for e in heavy["candidate_elements"]]
     dropped = dropped_elements(supplied.read_text(errors="replace"), choices)

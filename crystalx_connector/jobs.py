@@ -21,6 +21,7 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -36,6 +37,7 @@ from .review import FINAL, PEAKS, deleted_atoms
 ACTIVE = ("queued", "running")
 PEAKS_LISTED = 100  # CrystalX asks SHELXL for 20, too few when many atoms are missing
 ORPHAN_GRACE_S = 10  # extra time before stopping a pipeline whose connector has closed
+KEEP_ATOMS = Path(__file__).with_name("keep_atoms.py")
 JOB_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 # Newest file wins: which step of run_demo.sh has been reached.
 STAGES = (
@@ -157,8 +159,8 @@ class JobStore:
         return next((label for name, label in STAGES if (work / name).exists()), "starting")
 
     # -- submitting ------------------------------------------------------
-    def submit_dataset(self, dataset_id: str, rerun: bool = False) -> tuple[dict, bool]:
-        """Queue a dataset. Returns (job, created); unchanged data is not run twice."""
+    def submit_dataset(self, dataset_id: str, rerun: bool = False, keep_all_atoms: bool = False) -> tuple[dict, bool]:
+        """Queue a dataset. Returns (job, created); unchanged data is not run twice in the same way."""
         dataset = scan(self.settings.inbox).get(dataset_id)
         if dataset is None:
             raise UserError(f"No dataset {dataset_id!r} in the inbox. Use list_datasets for the exact id.")
@@ -169,11 +171,18 @@ class JobStore:
         with self._submitting():
             digest = dataset.digest()
             for job in self.all():
-                if job.get("digest") != digest:
+                if job.get("digest") != digest or job.get("keep_all_atoms", False) != keep_all_atoms:
                     continue
                 if job["state"] in ACTIVE or (job["state"] == "done" and not rerun):
                     return job, False
-            return self._create("full", dataset_id, digest, {f"{CASE}.ins": text}, dataset.hkl), True
+            return self._create("full", dataset_id, digest, {f"{CASE}.ins": text}, dataset.hkl, keep_all_atoms), True
+
+    def other_run(self, job: dict) -> dict | None:
+        """The newest finished job on the same data that treated extra atoms the other way."""
+        if not job.get("digest"):
+            return None
+        return next((other for other in self.all() if other["state"] == "done" and other.get("digest") == job["digest"]
+                     and other.get("keep_all_atoms", False) != job.get("keep_all_atoms", False)), None)
 
     def submit_res(self, res_text: str, label: str) -> dict:
         self._require("heavy_only")
@@ -188,7 +197,7 @@ class JobStore:
         if missing:
             raise UserError("The lab server is not ready. Missing: " + ", ".join(missing))
 
-    def _create(self, kind, source, digest, files, hkl=None) -> dict:
+    def _create(self, kind, source, digest, files, hkl=None, keep_all_atoms=False) -> dict:
         if sum(job["state"] in ACTIVE for job in self.all()) >= self.settings.max_queued:
             raise UserError("The queue is full. Wait for a job to finish.")
         job_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + "-" + secrets.token_hex(3)
@@ -201,6 +210,8 @@ class JobStore:
             shutil.copyfile(hkl, folder / f"{CASE}.hkl")
         job = {"job_id": job_id, "kind": kind, "source": source, "digest": digest,
                "state": "queued", "created": time.time(), "error": None}
+        if keep_all_atoms:
+            job["keep_all_atoms"] = True
         self._write(job)
         self._queue.put(job_id)
         return job
@@ -241,10 +252,13 @@ class JobStore:
 
     def _run_pipeline(self, job_id: str, turn: int) -> None:
         folder, settings = self.folder(job_id), self.settings
-        kind = self.get(job_id)["kind"]
+        job = self.get(job_id)
+        kind = job["kind"]
         self._update(job_id, state="running", started=time.time())
         env = {k: v for k, v in os.environ.items() if k != "CRYSTALX_CONNECTOR_TOKEN"}
         env.update(PYTHON_BIN=settings.python, PYTHONPATH=str(settings.inference_repo))
+        if job.get("keep_all_atoms"):
+            env["PYTHON_BIN"] = str(self._keeping_python(folder))
         error = None
         with open(folder / "run.log", "wb") as log:
             process = subprocess.Popen(self._command(kind), cwd=folder, env=env, stdin=subprocess.DEVNULL,
@@ -266,6 +280,19 @@ class JobStore:
             except (OSError, subprocess.SubprocessError):
                 pass  # the review then uses CrystalX's own, shorter list
         self._finish(job_id, kind, error)
+
+    def _keeping_python(self, folder: Path) -> Path:
+        """A stand-in for Python that run_demo.sh can call, which starts keep_atoms.py for the elements step."""
+        python, path = shlex.quote(self.settings.python), folder / "python-keep-atoms"
+        path.write_text(f'''#!/bin/sh
+if [ "$1 $2" = "-m crystalx_infer.pipelines.predict_heavy" ]; then
+    shift 2
+    exec {python} {shlex.quote(str(KEEP_ATOMS))} "$@"
+fi
+exec {python} "$@"
+''')
+        path.chmod(0o755)
+        return path
 
     def _list_more_peaks(self, job_id: str, env: dict, turn: int) -> None:
         """If CrystalX deleted atoms, repeat its last refinement with a longer list of residual peaks.
